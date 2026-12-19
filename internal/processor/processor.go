@@ -392,7 +392,37 @@ func (p *Processor) runChecks(ctx context.Context, evt webhook.PullRequestEvent,
 			}
 		}
 		p.publishCheckStatus(ctx, evt, sha, rule, outcome)
+		if rule.Type == config.CheckTypeConventionalCommits && outcome.State == checks.StateFailure {
+			p.postConventionalFailureComment(ctx, evt, prNumber, rule, outcome)
+		}
 	}
+}
+
+func (p *Processor) postConventionalFailureComment(ctx context.Context, evt webhook.PullRequestEvent, prNumber int64, rule config.CheckRule, outcome checks.Outcome) {
+	body := formatConventionalFailureComment(rule, outcome)
+	if err := p.gc.PostComment(ctx, evt.Repository.FullName, prNumber, body); err != nil {
+		p.log.Error("failed to post conventional commits failure comment",
+			"err", err,
+			"repo", evt.Repository.FullName,
+			"pr", evt.PullRequest.Number,
+			"check", rule.Name)
+		return
+	}
+	p.log.Info("conventional commits failure comment posted",
+		"repo", evt.Repository.FullName,
+		"pr", evt.PullRequest.Number,
+		"check", rule.Name,
+		"comment_length", len(body))
+}
+
+func formatConventionalFailureComment(rule config.CheckRule, outcome checks.Outcome) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "**Проверка Conventional Commits не пройдена** (`%s`)\n\n%s\n", rule.Context, rule.FailureDescription)
+	b.WriteString("\nНекорректные коммиты:\n")
+	for _, detail := range outcome.Details {
+		fmt.Fprintf(&b, "- %s\n", detail)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func (p *Processor) publishCheckStatus(ctx context.Context, evt webhook.PullRequestEvent, sha string, rule config.CheckRule, outcome checks.Outcome) {

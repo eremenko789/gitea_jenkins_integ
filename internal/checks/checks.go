@@ -28,9 +28,11 @@ type FileChange struct {
 }
 
 // Outcome — результат проверки, который публикуется как статус коммита.
+// Details содержит полные детали нарушения для комментария в PR (не обрезается).
 type Outcome struct {
 	State       string
 	Description string
+	Details     []string
 }
 
 // Commit — коммит pull request, проверяемый правилами conventional_commits.
@@ -119,6 +121,7 @@ func evaluateConventionalCommits(rule config.CheckRule, commits []Commit) (Outco
 	return Outcome{
 		State:       StateFailure,
 		Description: truncateDescription(description),
+		Details:     append([]string(nil), invalid...),
 	}, nil
 }
 

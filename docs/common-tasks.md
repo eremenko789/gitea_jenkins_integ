@@ -38,7 +38,7 @@
 1. В правиле нужного репозитория в [config.example.yaml](../config.example.yaml) (и в рабочем конфиге) добавить элемент в `checks` с `type: conventional_commits` и `target_branches`.
 2. При необходимости указать `context`, `success_description`, `failure_description`; по умолчанию `context` — `checks/<name>`.
 3. В `conventional_commits.allowed_types` перечислить разрешённые типы (пустой список — стандартные `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`). В `conventional_commits.skip_merge_commits` задать пропуск Git-коммитов `Merge ...`/`Revert ...` (по умолчанию `true`).
-4. Код менять не нужно: `Validate()` нормализует типы, процессор запросит коммиты PR и опубликует статус при `opened`, `synchronized`, `reopened`. Проверка самого заголовка живёт в [internal/conventional/validate.go](../internal/conventional/validate.go).
+4. Код менять не нужно: `Validate()` нормализует типы, процессор запросит коммиты PR, опубликует статус при `opened`, `synchronized`, `reopened` и при `failure` добавит комментарий в PR со списком невалидных коммитов. Проверка самого заголовка живёт в [internal/conventional/validate.go](../internal/conventional/validate.go).
 
 ## Добавить тип проверки
 

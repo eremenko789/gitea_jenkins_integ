@@ -28,6 +28,7 @@ type recordingGitea struct {
 	listErr     error
 	commitsErr  error
 	statusErr   error
+	commentErr  error
 	comments    []string
 	statuses    []recordedStatus
 	listCalls   int
@@ -38,9 +39,10 @@ type recordingGitea struct {
 func (r *recordingGitea) PostComment(_ context.Context, _ string, _ int64, body string) error {
 	r.mu.Lock()
 	r.comments = append(r.comments, body)
+	err := r.commentErr
 	r.mu.Unlock()
 	r.wg.Done()
-	return nil
+	return err
 }
 
 func (r *recordingGitea) ListPullRequestFiles(_ context.Context, _ string, _ int64) ([]gitea.PullRequestFile, error) {
