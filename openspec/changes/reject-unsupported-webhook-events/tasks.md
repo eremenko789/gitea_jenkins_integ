@@ -2,13 +2,13 @@
 
 ## 1. Исправление обработчика
 
-- [ ] 1.1 В `internal/server/server.go` заменить последовательные `WriteHeader(204)` и `http.Error(..., 400)` на один ответ `400 Bad Request` с телом `unsupported event`; проверить, что ветка возвращается сразу и не читает тело.
-- [ ] 1.2 Обновить `TestHandleWebhook_UnsupportedEvent` в `internal/server/server_test.go`, чтобы он требовал статус `400`, тело `unsupported event` и отсутствие постановки в очередь; запустить `go test ./internal/server` и убедиться в прохождении теста.
+- [x] 1.1 В `internal/server/server.go` заменить последовательные `WriteHeader(204)` и `http.Error(..., 400)` на один ответ `400 Bad Request` с телом `unsupported event`; проверить, что ветка возвращается сразу и не читает тело.
+- [x] 1.2 Обновить `TestHandleWebhook_UnsupportedEvent` в `internal/server/server_test.go`, чтобы он требовал статус `400`, тело `unsupported event` и отсутствие постановки в очередь; запустить `go test ./internal/server` и убедиться в прохождении теста.
 
 ## 2. Документация и проверка
 
-- [ ] 2.1 Уточнить в `docs/api-surface.md` тело ответа `400` для неверного типа события (`unsupported event`) и проверить, что описание соответствует обработчику.
-- [ ] 2.2 Запустить `go test ./...` и убедиться, что все тесты проходят.
+- [x] 2.1 Уточнить в `docs/api-surface.md` тело ответа `400` для неверного типа события (`unsupported event`) и проверить, что описание соответствует обработчику.
+- [x] 2.2 Запустить `go test ./...` и убедиться, что все тесты проходят.
 
 ## Workflow follow-up
 

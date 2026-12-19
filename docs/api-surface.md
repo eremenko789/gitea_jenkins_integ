@@ -24,7 +24,7 @@ HTTP-эндпоинты, форматы запросов и ответов, эк
 - **Тело**: JSON — payload события Gitea. Структура соответствует [pkg/webhook/types.go](../pkg/webhook/types.go): `PullRequestEvent` с полями `action`, `number`, `pull_request`, `repository`, `sender` и т.д.
 - **Ответы**:
   - **202 Accepted** — событие принято и поставлено в очередь.
-  - **400 Bad Request** — неверный тип события, не удалось прочитать тело или распарсить JSON.
+  - **400 Bad Request** — неверный тип события (тело `unsupported event`), не удалось прочитать тело или распарсить JSON.
   - **401 Unauthorized** — неверная или отсутствующая подпись (при настроенном секрете).
   - **503 Service Unavailable** — очередь процессора переполнена.
 

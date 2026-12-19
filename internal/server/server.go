@@ -121,8 +121,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	s.log.Debug("webhook event type", "event", event)
 	if event != "pull_request" {
 		s.log.Info("unsupported gitea event", "event", event)
-		w.WriteHeader(http.StatusNoContent)
-		http.Error(w, "failed to read body", http.StatusBadRequest)
+		http.Error(w, "unsupported event", http.StatusBadRequest)
 		return
 	}
 
