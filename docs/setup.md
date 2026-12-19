@@ -34,6 +34,21 @@
 
 **docker-compose**: сервис `webhook-service`, сборка из текущего каталога, монтирование `./config.yaml` в `/etc/webhook/config.yaml`, порты `8081:8081`. Для работы контейнера в конфиге должно быть `server.listen_addr: ":8081"`.
 
+## Локальный E2E-стенд (Gitea + Jenkins)
+
+Для end-to-end проверки всех типов проверок с настоящими Gitea и Jenkins есть отдельный стенд в Docker Compose:
+
+```bash
+make e2e
+```
+
+- `make e2e-up` поднимает `gitea` (`http://localhost:3000`, `e2e/e2e-password`), `jenkins` (`http://localhost:8080`, `admin/admin`) и `webhook-service` (`http://localhost:18081`) из `e2e/docker-compose.yml`.
+- `make e2e-test` запускает Go-тесты с build tag `e2e` (`e2e/e2e_test.go`): `file_blacklist`, `conventional_commits`, success/failure, комментарий и сборку Jenkins, `synchronized`, таймаут.
+- `make e2e-report` через Playwright снимает скриншоты Gitea и Jenkins и формирует `e2e/reports/e2e-report.md` и `e2e/reports/e2e-report.pdf`.
+- `make e2e-down` / `make e2e-clean` останавливают стенд или удаляют его тома.
+
+Подробное описание стенда, сценариев, переменных окружения и отчёта — в [docs/test/e2e.md](test/e2e.md).
+
 ## Внешние системы (Gitea, Jenkins)
 
 ### Gitea

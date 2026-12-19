@@ -10,6 +10,7 @@
 - **Проверки**: пакет `internal/checks` сопоставляет целевую ветку с регулярными выражениями и выполняет проверку по `type`: `file_blacklist` по изменённым файлам PR и `conventional_commits` по сообщениям коммитов PR. Валидация формата Conventional Commits 1.0.0 вынесена в пакет `internal/conventional`.
 - **Jenkins**: REST API — получение списка джоб по `job_root`, ожидание появления джобы по regex.
 - **Gitea**: REST API — список файлов и коммитов PR, статус коммита, публикация комментария в issue/PR.
+- **E2E-стенд (`e2e/`)**: отдельный Docker Compose с Gitea, Jenkins, init-контейнером и `webhook-service`; Go-тесты с build tag `e2e` создают PR через API Gitea, проверяют статусы/комментарии/сборки Jenkins, а генератор на Playwright формирует Markdown/PDF отчёт со скриншотами.
 
 ## Поток данных
 
@@ -115,7 +116,7 @@ flowchart LR
 
 Назначение основных каталогов и файлов для навигации по проекту.
 
-**Корень:** [go.mod](../go.mod), [go.sum](../go.sum) — модуль и зависимости; [Makefile](../Makefile) — сборка, тесты, линт, Docker; [config.example.yaml](../config.example.yaml) — пример конфига; [Dockerfile](../Dockerfile), [docker-compose.yml](../docker-compose.yml); [README.md](../README.md); [doc/](../doc/) — доп. документация (напр. [TZ_CHECK_COMMAND.md](../doc/TZ_CHECK_COMMAND.md)).
+**Корень:** [go.mod](../go.mod), [go.sum](../go.sum) — модуль и зависимости; [Makefile](../Makefile) — точка входа Make, подключающая через `include` файлы из `makefiles/` ([variables.mk](../makefiles/variables.mk), [build.mk](../makefiles/build.mk), [test.mk](../makefiles/test.mk), [run.mk](../makefiles/run.mk), [docker.mk](../makefiles/docker.mk), [e2e.mk](../makefiles/e2e.mk)) — сборка, тесты, линт, запуск, Docker, E2E; [config.example.yaml](../config.example.yaml) — пример конфига; [Dockerfile](../Dockerfile), [docker-compose.yml](../docker-compose.yml); [README.md](../README.md); [doc/](../doc/) — доп. документация (напр. [TZ_CHECK_COMMAND.md](../doc/TZ_CHECK_COMMAND.md)).
 
 **cmd/webhook-service:** [main.go](../cmd/webhook-service/main.go) — разбор команд `run`/`check`, `setupLogger`; [run.go](../cmd/webhook-service/run.go) — команда `run`; [check.go](../cmd/webhook-service/check.go) — команда `check`.
 
@@ -135,7 +136,7 @@ flowchart LR
 
 **pkg/webhook:** [types.go](../pkg/webhook/types.go) — типы событий Gitea; [types_test.go](../pkg/webhook/types_test.go) — тесты.
 
-**Тестирование:** вся документация по тестам — в [docs/test/](test/README.md): тест-планы по функциям ([test-plans.md](test/test-plans.md)), примеры запросов к Jenkins/Gitea ([integration-requests.md](test/integration-requests.md)). Интеграционные тесты в `internal/jenkins` и `internal/gitea` компилируются с тегом `integration` и пропускаются без переменных окружения.
+**Тестирование:** вся документация по тестам — в [docs/test/](test/README.md): тест-планы по функциям ([test-plans.md](test/test-plans.md)), примеры запросов к Jenkins/Gitea ([integration-requests.md](test/integration-requests.md)), локальный E2E-стенд и отчёт ([e2e.md](test/e2e.md)). Интеграционные тесты в `internal/jenkins` и `internal/gitea` компилируются с тегом `integration` и пропускаются без переменных окружения. E2E-стенд: `e2e/docker-compose.yml`, `e2e/e2e_test.go` (build tag `e2e`), `e2e/report/generate.mjs`; запуск — `make e2e`, артефакты — `e2e/reports/`.
 
 **Конфиг и CI:** конфиг приложения — YAML по пути из `-config`. CI: [.github/workflows/ci.yml](../.github/workflows/ci.yml).
 
