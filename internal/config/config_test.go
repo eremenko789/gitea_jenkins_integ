@@ -12,6 +12,27 @@ import (
 	"github.com/example/gitea-jenkins-webhook/internal/conventional"
 )
 
+func validTrigger(name, pattern string) config.TriggerRule {
+	return config.TriggerRule{
+		Name:           name,
+		Type:           config.TriggerTypeJenkinsJobLink,
+		Events:         []string{"opened"},
+		TargetBranches: []string{".*"},
+		JenkinsJobLink: &config.JenkinsJobLinkTrigger{JobPattern: pattern},
+	}
+}
+
+func triggerConfig(triggers ...config.TriggerRule) *config.Config {
+	return &config.Config{
+		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
+		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
+		Repositories: []config.RepositoryRule{{
+			Name:     "org/repo",
+			Triggers: triggers,
+		}},
+	}
+}
+
 func TestLoad(t *testing.T) {
 	cfgContent := `
 server:
@@ -25,9 +46,17 @@ gitea:
   token: "secret"
 repositories:
   - name: "org/repo"
-    job_pattern: "^build-{{ .Number }}$"
-    poll_interval: 1s
-    timeout: 5s
+    triggers:
+      - name: jenkins-job
+        type: jenkins_job_link
+        events:
+          - opened
+        target_branches:
+          - ".*"
+        jenkins_job_link:
+          job_pattern: "^build-{{ .Number }}$"
+          poll_interval: 1s
+          timeout: 5s
 `
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
@@ -46,8 +75,24 @@ repositories:
 	if cfg.Server.WorkerPoolSize != 4 {
 		t.Fatalf("default worker pool should be 4, got %d", cfg.Server.WorkerPoolSize)
 	}
-	if cfg.Repositories[0].PollInterval != time.Second {
-		t.Fatalf("expected poll interval of 1s, got %s", cfg.Repositories[0].PollInterval)
+	if len(cfg.Repositories[0].Triggers) != 1 {
+		t.Fatalf("expected 1 trigger, got %+v", cfg.Repositories[0].Triggers)
+	}
+	tr := cfg.Repositories[0].Triggers[0]
+	if tr.Type != config.TriggerTypeJenkinsJobLink {
+		t.Fatalf("unexpected trigger type: %s", tr.Type)
+	}
+	if !tr.MatchesAction("opened") || tr.MatchesAction("closed") {
+		t.Fatalf("unexpected trigger events match")
+	}
+	if !tr.MatchesTargetBranch("main") {
+		t.Fatalf("expected trigger target branch to match")
+	}
+	if tr.JenkinsJobLink.PollInterval != time.Second {
+		t.Fatalf("expected poll interval of 1s, got %s", tr.JenkinsJobLink.PollInterval)
+	}
+	if tr.JenkinsJobLink.EffectiveInitialDelay() != config.DefaultInitialDelay {
+		t.Fatalf("expected default initial delay %s, got %s", config.DefaultInitialDelay, tr.JenkinsJobLink.EffectiveInitialDelay())
 	}
 	if _, ok := cfg.GetRepositoryRule("org/repo"); !ok {
 		t.Fatalf("expected repository rule to be registered")
@@ -96,7 +141,7 @@ func TestValidate_Valid(t *testing.T) {
 		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
 		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
 		Repositories: []config.RepositoryRule{
-			{Name: "org/repo", JobPattern: "^job-{{ .Number }}$"},
+			{Name: "org/repo", Triggers: []config.TriggerRule{validTrigger("jenkins", "^job-{{ .Number }}$")}},
 		},
 	}
 	if err := cfg.Validate(); err != nil {
@@ -119,7 +164,7 @@ func TestValidate_Defaults(t *testing.T) {
 		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com", PollInterval: 0, Timeout: 0},
 		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
 		Repositories: []config.RepositoryRule{
-			{Name: "org/repo", JobPattern: "^x$"},
+			{Name: "org/repo"},
 		},
 	}
 	if err := cfg.Validate(); err != nil {
@@ -177,7 +222,7 @@ func TestValidate_RepoMissingName(t *testing.T) {
 		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
 		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
 		Repositories: []config.RepositoryRule{
-			{Name: "", JobPattern: "^x$"},
+			{Name: ""},
 		},
 	}
 	err := cfg.Validate()
@@ -191,8 +236,8 @@ func TestValidate_DuplicateRepositoryName(t *testing.T) {
 		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
 		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
 		Repositories: []config.RepositoryRule{
-			{Name: "org/repo", JobPattern: "^x$"},
-			{Name: "org/repo", JobPattern: "^y$"},
+			{Name: "org/repo"},
+			{Name: "org/repo"},
 		},
 	}
 	err := cfg.Validate()
@@ -209,9 +254,9 @@ func TestValidate_DuplicateRepositoryNameNonAdjacent(t *testing.T) {
 		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
 		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
 		Repositories: []config.RepositoryRule{
-			{Name: "org/repo", JobPattern: "^x$"},
-			{Name: "org/other", JobPattern: "^x$"},
-			{Name: "org/repo", JobPattern: "^x$"},
+			{Name: "org/repo"},
+			{Name: "org/other"},
+			{Name: "org/repo"},
 		},
 	}
 	err := cfg.Validate()
@@ -228,8 +273,8 @@ func TestValidate_UniqueRepositoryNames(t *testing.T) {
 		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
 		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
 		Repositories: []config.RepositoryRule{
-			{Name: "org/repo-one", JobPattern: "^x$"},
-			{Name: "org/repo-two", JobPattern: "^x$"},
+			{Name: "org/repo-one"},
+			{Name: "org/repo-two"},
 		},
 	}
 	if err := cfg.Validate(); err != nil {
@@ -246,9 +291,7 @@ gitea:
   token: "secret"
 repositories:
   - name: "org/repo"
-    job_pattern: "^build-{{ .Number }}$"
   - name: "org/repo"
-    job_pattern: "^build-{{ .Number }}$"
 `
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte(cfgContent), 0o600); err != nil {
@@ -275,9 +318,7 @@ gitea:
   token: "secret"
 repositories:
   - name: "org/repo-one"
-    job_pattern: "^build-{{ .Number }}$"
   - name: "org/repo-two"
-    job_pattern: "^build-{{ .Number }}$"
 `
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte(cfgContent), 0o600); err != nil {
@@ -299,24 +340,22 @@ repositories:
 }
 
 func TestValidate_InvalidJobPatternTemplate(t *testing.T) {
-	cfg := &config.Config{
-		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
-		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
-		Repositories: []config.RepositoryRule{
-			{Name: "org/repo", JobPattern: `^build-{{ .Number `},
-		},
-	}
+	cfg := triggerConfig(validTrigger("jenkins-job", `^build-{{ .Number `))
 	err := cfg.Validate()
 	if err == nil {
 		t.Fatal("expected error for invalid job_pattern template")
 	}
-	if !strings.Contains(err.Error(), "org/repo") {
-		t.Fatalf("error should mention repository name, got %v", err)
+	if !strings.Contains(err.Error(), "org/repo") || !strings.Contains(err.Error(), "jenkins-job") {
+		t.Fatalf("error should mention repository and trigger name, got %v", err)
 	}
 }
 
 func TestLoad_InvalidJobPatternTemplate(t *testing.T) {
 	cfgContent := `
+server:
+  listen_addr: ":0"
+  worker_pool_size: 1
+  queue_size: 10
 jenkins:
   base_url: "https://jenkins.example.com"
 gitea:
@@ -324,7 +363,15 @@ gitea:
   token: "secret"
 repositories:
   - name: "org/repo"
-    job_pattern: "^build-{{ .Number "
+    triggers:
+      - name: jenkins-job
+        type: jenkins_job_link
+        events:
+          - opened
+        target_branches:
+          - ".*"
+        jenkins_job_link:
+          job_pattern: "^build-{{ .Number "
 `
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte(cfgContent), 0o600); err != nil {
@@ -343,13 +390,7 @@ repositories:
 }
 
 func TestValidate_ValidJobPatternTemplateWithDeferredRegexError(t *testing.T) {
-	cfg := &config.Config{
-		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
-		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
-		Repositories: []config.RepositoryRule{
-			{Name: "org/repo", JobPattern: `^{{ .Number }}[`},
-		},
-	}
+	cfg := triggerConfig(validTrigger("jenkins-job", `^{{ .Number }}[`))
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("valid template must pass validation even if rendered regex is invalid: %v", err)
 	}
@@ -364,9 +405,17 @@ gitea:
   token: "secret"
 repositories:
   - name: "org/repo"
-    job_pattern: "^build-{{ .Number }}$"
-    success_comment_template: "{{ .Number "
-    failure_comment_template: "{{ .Number "
+    triggers:
+      - name: jenkins-job
+        type: jenkins_job_link
+        events:
+          - opened
+        target_branches:
+          - ".*"
+        jenkins_job_link:
+          job_pattern: "^build-{{ .Number }}$"
+          success_comment_template: "{{ .Number "
+          failure_comment_template: "{{ .Number "
 `
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte(cfgContent), 0o600); err != nil {
@@ -377,21 +426,18 @@ repositories:
 	}
 }
 
-func TestValidate_RepoMissingJobPattern(t *testing.T) {
-	cfg := &config.Config{
-		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
-		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
-		Repositories: []config.RepositoryRule{
-			{Name: "org/repo", JobPattern: ""},
-		},
-	}
+func TestValidate_TriggerMissingJobPattern(t *testing.T) {
+	cfg := triggerConfig(validTrigger("jenkins-job", ""))
 	err := cfg.Validate()
 	if err == nil {
-		t.Fatal("expected error for repo missing job_pattern")
+		t.Fatal("expected error for trigger missing job_pattern")
+	}
+	if !strings.Contains(err.Error(), "job_pattern") {
+		t.Fatalf("expected job_pattern error, got %v", err)
 	}
 }
 
-func TestValidate_RepoInheritsIntervals(t *testing.T) {
+func TestValidate_TriggerInheritsIntervals(t *testing.T) {
 	cfg := &config.Config{
 		Jenkins: config.JenkinsConfig{
 			BaseURL:      "https://j.example.com",
@@ -400,48 +446,46 @@ func TestValidate_RepoInheritsIntervals(t *testing.T) {
 		},
 		Gitea: config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
 		Repositories: []config.RepositoryRule{
-			{Name: "org/repo", JobPattern: "^x$", PollInterval: 0, Timeout: 0},
+			{Name: "org/repo", Triggers: []config.TriggerRule{validTrigger("jenkins-job", "^x$")}},
 		},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("expected no error: %v", err)
 	}
-	if cfg.Repositories[0].PollInterval != 20*time.Second || cfg.Repositories[0].Timeout != 3*time.Minute {
-		t.Fatalf("repo should inherit jenkins intervals")
+	spec := cfg.Repositories[0].Triggers[0].JenkinsJobLink
+	if spec.PollInterval != 20*time.Second || spec.Timeout != 3*time.Minute {
+		t.Fatalf("trigger should inherit jenkins intervals, got %s / %s", spec.PollInterval, spec.Timeout)
 	}
 }
 
 func TestValidate_DefaultTemplates(t *testing.T) {
-	cfg := &config.Config{
-		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
-		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
-		Repositories: []config.RepositoryRule{
-			{Name: "org/repo", JobPattern: "^x$", SuccessCommentTemplate: "", FailureCommentTemplate: ""},
-		},
-	}
+	cfg := triggerConfig(validTrigger("jenkins-job", "^x$"))
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("expected no error: %v", err)
 	}
-	r := cfg.Repositories[0]
-	if r.SuccessCommentTemplate == "" || r.FailureCommentTemplate == "" {
-		t.Fatalf("expected default templates to be set")
+	spec := cfg.Repositories[0].Triggers[0].JenkinsJobLink
+	if spec.SuccessCommentTemplate != "✅ Jenkins job {{ .JobName }} detected: {{ .JobURL }}" {
+		t.Fatalf("unexpected success template: %q", spec.SuccessCommentTemplate)
+	}
+	if spec.FailureCommentTemplate != "⚠️ Jenkins job not detected for PR {{ .Number }} within timeout ({{ .Timeout }})." {
+		t.Fatalf("unexpected failure template: %q", spec.FailureCommentTemplate)
 	}
 }
 
 func TestGetRepositoryRule_Found(t *testing.T) {
 	cfg := &config.Config{
 		Repositories: []config.RepositoryRule{
-			{Name: "org/repo", JobPattern: "^build-{{ .Number }}$"},
+			{Name: "org/repo"},
 		},
 	}
 	cfg.RepoIndex = map[string]config.RepoID{
-		"org/repo": {Rule: config.RepositoryRule{Name: "org/repo", JobPattern: "^build-{{ .Number }}$"}},
+		"org/repo": {Rule: config.RepositoryRule{Name: "org/repo"}},
 	}
 	rule, ok := cfg.GetRepositoryRule("org/repo")
 	if !ok {
 		t.Fatal("expected rule to be found")
 	}
-	if rule.Name != "org/repo" || rule.JobPattern != "^build-{{ .Number }}$" {
+	if rule.Name != "org/repo" {
 		t.Fatalf("unexpected rule: %+v", rule)
 	}
 }
@@ -459,7 +503,7 @@ func TestGetRepositoryRule_NotFound(t *testing.T) {
 func TestGetRepositoryRule_NilIndex(t *testing.T) {
 	cfg := &config.Config{
 		Repositories: []config.RepositoryRule{
-			{Name: "org/repo", JobPattern: "^x$"},
+			{Name: "org/repo"},
 		},
 		RepoIndex: nil,
 	}
@@ -521,6 +565,32 @@ func TestLoad_ExampleConfig(t *testing.T) {
 	if len(checks) != 3 {
 		t.Fatalf("example checks = %+v", checks)
 	}
+	var repoOneTriggers, repoTwoTriggers []config.TriggerRule
+	for _, repo := range cfg.Repositories {
+		switch repo.Name {
+		case "org/repo-one":
+			repoOneTriggers = repo.Triggers
+		case "org/repo-two":
+			repoTwoTriggers = repo.Triggers
+		}
+	}
+	if len(repoOneTriggers) != 1 {
+		t.Fatalf("example repo-one triggers = %+v", repoOneTriggers)
+	}
+	tr := repoOneTriggers[0]
+	if tr.Type != config.TriggerTypeJenkinsJobLink || !tr.MatchesAction("opened") || !tr.MatchesTargetBranch("main") {
+		t.Fatalf("example repo-one trigger = %+v", tr)
+	}
+	if tr.JenkinsJobLink == nil {
+		t.Fatal("example repo-one trigger jenkins_job_link settings missing")
+	}
+	if tr.JenkinsJobLink.InitialDelay == nil || tr.JenkinsJobLink.EffectiveInitialDelay() != 10*time.Second {
+		t.Fatalf("example repo-one initial_delay = %+v", tr.JenkinsJobLink.InitialDelay)
+	}
+	if len(repoTwoTriggers) != 1 || repoTwoTriggers[0].JenkinsJobLink == nil ||
+		repoTwoTriggers[0].JenkinsJobLink.JobPattern != "^deploy-repo-two-{{ .Number }}$" {
+		t.Fatalf("example repo-two triggers = %+v", repoTwoTriggers)
+	}
 	byType := map[string]config.CheckRule{}
 	for _, ch := range checks {
 		byType[ch.Type] = ch
@@ -575,7 +645,6 @@ gitea:
   token: "secret"
 repositories:
   - name: "org/repo"
-    job_pattern: "^build$"
     checks:
       - name: forbidden-files
         type: file_blacklist
@@ -761,7 +830,7 @@ func TestValidate_RepositoryWithoutChecks(t *testing.T) {
 		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
 		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
 		Repositories: []config.RepositoryRule{
-			{Name: "org/repo", JobPattern: "^x$"},
+			{Name: "org/repo"},
 		},
 	}
 	if err := cfg.Validate(); err != nil {
@@ -784,8 +853,8 @@ func TestValidate_ChecksSameNameDifferentRepos(t *testing.T) {
 		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
 		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
 		Repositories: []config.RepositoryRule{
-			{Name: "org/a", JobPattern: "^x$", Checks: []config.CheckRule{rule}},
-			{Name: "org/b", JobPattern: "^x$", Checks: []config.CheckRule{rule}},
+			{Name: "org/a", Checks: []config.CheckRule{rule}},
+			{Name: "org/b", Checks: []config.CheckRule{rule}},
 		},
 	}
 	if err := cfg.Validate(); err != nil {
@@ -798,9 +867,8 @@ func checkConfig(rules ...config.CheckRule) *config.Config {
 		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
 		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
 		Repositories: []config.RepositoryRule{{
-			Name:       "org/repo",
-			JobPattern: "^x$",
-			Checks:     rules,
+			Name:   "org/repo",
+			Checks: rules,
 		}},
 	}
 }
@@ -824,7 +892,6 @@ gitea:
   token: "secret"
 repositories:
   - name: "org/repo"
-    job_pattern: "^build$"
     checks:
       - name: commit-format
         type: conventional_commits
@@ -880,7 +947,6 @@ gitea:
   token: "secret"
 repositories:
   - name: "org/repo"
-    job_pattern: "^build$"
     checks:
       - name: commit-format
         type: conventional_commits
@@ -979,7 +1045,6 @@ gitea:
   token: "secret"
 repositories:
   - name: "org/repo"
-    job_pattern: "^build$"
     checks:
       - name: no-wip-pr
         type: open_prs
@@ -1034,7 +1099,6 @@ gitea:
   token: "secret"
 repositories:
   - name: "org/repo"
-    job_pattern: "^build$"
     checks:
       - name: open-prs
         type: open_prs
@@ -1300,5 +1364,339 @@ func TestConventionalCommitsCheck_Helpers(t *testing.T) {
 	}
 	if set := convRule.AllowedTypeSet(); len(set) != 2 {
 		t.Fatalf("rule allowed set = %v", set)
+	}
+}
+
+func TestLoad_Triggers(t *testing.T) {
+	cfgContent := `
+jenkins:
+  base_url: "https://jenkins.example.com"
+  poll_interval: 7s
+  timeout: 2m
+gitea:
+  base_url: "https://gitea.example.com"
+  token: "secret"
+repositories:
+  - name: "org/repo"
+    triggers:
+      - name: jenkins-job
+        type: jenkins_job_link
+        events:
+          - opened
+          - reopened
+        target_branches:
+          - "^main$"
+          - "^release/.*"
+        jenkins_job_link:
+          job_root: "folder/sub"
+          job_pattern: "^PR-{{ .Number }}-build$"
+          initial_delay: 3s
+          poll_interval: 1s
+          timeout: 5s
+          success_comment_template: "ok {{ .JobName }}"
+          failure_comment_template: "fail {{ .Number }}"
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(cfgContent), 0o600); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(cfg.Repositories) != 1 || len(cfg.Repositories[0].Triggers) != 1 {
+		t.Fatalf("triggers = %+v", cfg.Repositories)
+	}
+	tr := cfg.Repositories[0].Triggers[0]
+	if tr.Name != "jenkins-job" || tr.Type != config.TriggerTypeJenkinsJobLink {
+		t.Fatalf("trigger = %+v", tr)
+	}
+	if !tr.MatchesAction("opened") || !tr.MatchesAction("reopened") || tr.MatchesAction("closed") {
+		t.Fatalf("events match unexpected: %+v", tr.Events)
+	}
+	if !tr.MatchesTargetBranch("main") || !tr.MatchesTargetBranch("release/1.0") || tr.MatchesTargetBranch("dev") {
+		t.Fatalf("target branch match unexpected")
+	}
+	spec := tr.JenkinsJobLink
+	if spec == nil {
+		t.Fatal("jenkins_job_link settings missing")
+	}
+	if spec.JobRoot != "folder/sub" || spec.JobPattern != "^PR-{{ .Number }}-build$" {
+		t.Fatalf("spec = %+v", spec)
+	}
+	if spec.InitialDelay == nil || spec.EffectiveInitialDelay() != 3*time.Second {
+		t.Fatalf("initial delay = %v", spec.InitialDelay)
+	}
+	if spec.PollInterval != time.Second || spec.Timeout != 5*time.Second {
+		t.Fatalf("intervals = %s / %s", spec.PollInterval, spec.Timeout)
+	}
+	if spec.SuccessCommentTemplate != "ok {{ .JobName }}" || spec.FailureCommentTemplate != "fail {{ .Number }}" {
+		t.Fatalf("templates = %q / %q", spec.SuccessCommentTemplate, spec.FailureCommentTemplate)
+	}
+}
+
+func TestValidate_TriggerFields(t *testing.T) {
+	base := func() config.TriggerRule { return validTrigger("jenkins-job", "^x$") }
+
+	t.Run("missing name", func(t *testing.T) {
+		tr := base()
+		tr.Name = ""
+		if err := triggerConfig(tr).Validate(); err == nil {
+			t.Fatal("expected error for missing name")
+		}
+	})
+
+	t.Run("duplicate name in repository", func(t *testing.T) {
+		err := triggerConfig(base(), base()).Validate()
+		if err == nil || !strings.Contains(err.Error(), "duplicate trigger name") {
+			t.Fatalf("expected duplicate trigger name error, got %v", err)
+		}
+	})
+
+	t.Run("same name in different repositories", func(t *testing.T) {
+		cfg := &config.Config{
+			Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
+			Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
+			Repositories: []config.RepositoryRule{
+				{Name: "org/a", Triggers: []config.TriggerRule{base()}},
+				{Name: "org/b", Triggers: []config.TriggerRule{base()}},
+			},
+		}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("same trigger name in different repositories must be allowed: %v", err)
+		}
+	})
+
+	t.Run("missing type", func(t *testing.T) {
+		tr := base()
+		tr.Type = ""
+		if err := triggerConfig(tr).Validate(); err == nil {
+			t.Fatal("expected error for missing type")
+		}
+	})
+
+	t.Run("unknown type", func(t *testing.T) {
+		tr := base()
+		tr.Type = "unknown_type"
+		tr.JenkinsJobLink = nil
+		err := triggerConfig(tr).Validate()
+		if err == nil || !strings.Contains(err.Error(), "unknown type") {
+			t.Fatalf("expected unknown type error, got %v", err)
+		}
+	})
+
+	t.Run("foreign settings", func(t *testing.T) {
+		tr := base()
+		tr.Type = "unknown_type"
+		err := triggerConfig(tr).Validate()
+		if err == nil || !strings.Contains(err.Error(), "do not belong") {
+			t.Fatalf("expected foreign settings error, got %v", err)
+		}
+	})
+
+	t.Run("empty events", func(t *testing.T) {
+		tr := base()
+		tr.Events = nil
+		if err := triggerConfig(tr).Validate(); err == nil {
+			t.Fatal("expected error for empty events")
+		}
+	})
+
+	t.Run("empty event element", func(t *testing.T) {
+		tr := base()
+		tr.Events = []string{""}
+		if err := triggerConfig(tr).Validate(); err == nil {
+			t.Fatal("expected error for empty event element")
+		}
+	})
+
+	t.Run("unknown event", func(t *testing.T) {
+		tr := base()
+		tr.Events = []string{"merge_request"}
+		err := triggerConfig(tr).Validate()
+		if err == nil || !strings.Contains(err.Error(), "merge_request") {
+			t.Fatalf("expected unknown event error, got %v", err)
+		}
+	})
+
+	t.Run("duplicate events", func(t *testing.T) {
+		tr := base()
+		tr.Events = []string{"opened", "opened"}
+		err := triggerConfig(tr).Validate()
+		if err == nil || !strings.Contains(err.Error(), "duplicate event") {
+			t.Fatalf("expected duplicate event error, got %v", err)
+		}
+	})
+
+	t.Run("empty target_branches", func(t *testing.T) {
+		tr := base()
+		tr.TargetBranches = nil
+		if err := triggerConfig(tr).Validate(); err == nil {
+			t.Fatal("expected error for empty target_branches")
+		}
+	})
+
+	t.Run("invalid target branch regex", func(t *testing.T) {
+		tr := base()
+		tr.TargetBranches = []string{"["}
+		if err := triggerConfig(tr).Validate(); err == nil {
+			t.Fatal("expected error for invalid target branch regex")
+		}
+	})
+
+	t.Run("missing jenkins_job_link settings", func(t *testing.T) {
+		tr := base()
+		tr.JenkinsJobLink = nil
+		err := triggerConfig(tr).Validate()
+		if err == nil || !strings.Contains(err.Error(), "jenkins_job_link settings are required") {
+			t.Fatalf("expected required settings error, got %v", err)
+		}
+	})
+}
+
+func TestValidate_TriggerAllowedEvents(t *testing.T) {
+	events := []string{
+		"opened", "reopened", "synchronized", "closed", "edited",
+		"labeled", "unlabeled", "assigned", "unassigned",
+		"review_requested", "review_request_removed",
+		"milestoned", "demilestoned", "approved", "rejected", "updated",
+	}
+	for _, ev := range events {
+		t.Run(ev, func(t *testing.T) {
+			tr := validTrigger("jenkins-job", "^x$")
+			tr.Events = []string{ev}
+			if err := triggerConfig(tr).Validate(); err != nil {
+				t.Fatalf("event %q must be allowed: %v", ev, err)
+			}
+		})
+	}
+}
+
+func TestValidate_TriggerInitialDelay(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		cfg := triggerConfig(validTrigger("jenkins-job", "^x$"))
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("validate: %v", err)
+		}
+		spec := cfg.Repositories[0].Triggers[0].JenkinsJobLink
+		if spec.InitialDelay != nil {
+			t.Fatalf("missing initial_delay must stay nil, got %v", *spec.InitialDelay)
+		}
+		if spec.EffectiveInitialDelay() != config.DefaultInitialDelay || config.DefaultInitialDelay != 10*time.Second {
+			t.Fatalf("default initial delay = %s", spec.EffectiveInitialDelay())
+		}
+	})
+
+	t.Run("explicit positive", func(t *testing.T) {
+		delay := 2 * time.Second
+		tr := validTrigger("jenkins-job", "^x$")
+		tr.JenkinsJobLink.InitialDelay = &delay
+		cfg := triggerConfig(tr)
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("validate: %v", err)
+		}
+		if got := cfg.Repositories[0].Triggers[0].JenkinsJobLink.EffectiveInitialDelay(); got != 2*time.Second {
+			t.Fatalf("initial delay = %s", got)
+		}
+	})
+
+	t.Run("explicit zero disables delay", func(t *testing.T) {
+		zero := time.Duration(0)
+		tr := validTrigger("jenkins-job", "^x$")
+		tr.JenkinsJobLink.InitialDelay = &zero
+		cfg := triggerConfig(tr)
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("validate: %v", err)
+		}
+		if got := cfg.Repositories[0].Triggers[0].JenkinsJobLink.EffectiveInitialDelay(); got != 0 {
+			t.Fatalf("initial delay = %s, want 0", got)
+		}
+	})
+
+	t.Run("negative rejected", func(t *testing.T) {
+		negative := -time.Second
+		tr := validTrigger("jenkins-job", "^x$")
+		tr.JenkinsJobLink.InitialDelay = &negative
+		err := triggerConfig(tr).Validate()
+		if err == nil || !strings.Contains(err.Error(), "initial_delay") {
+			t.Fatalf("expected initial_delay error, got %v", err)
+		}
+	})
+}
+
+func TestValidate_TriggerOptionalJobRoot(t *testing.T) {
+	tr := validTrigger("jenkins-job", "^x$")
+	tr.JenkinsJobLink.JobRoot = ""
+	if err := triggerConfig(tr).Validate(); err != nil {
+		t.Fatalf("empty job_root must be allowed: %v", err)
+	}
+}
+
+func TestLoad_LegacyJenkinsFieldsRejected(t *testing.T) {
+	legacyFields := []struct {
+		field string
+		line  string
+	}{
+		{"job_root", `    job_root: "folder"`},
+		{"job_pattern", `    job_pattern: "^x$"`},
+		{"poll_interval", `    poll_interval: 1s`},
+		{"timeout", `    timeout: 5s`},
+		{"success_comment_template", `    success_comment_template: "ok"`},
+		{"failure_comment_template", `    failure_comment_template: "fail"`},
+	}
+	for _, tt := range legacyFields {
+		t.Run(tt.field, func(t *testing.T) {
+			cfgContent := `
+jenkins:
+  base_url: "https://jenkins.example.com"
+gitea:
+  base_url: "https://gitea.example.com"
+  token: "secret"
+repositories:
+  - name: "org/repo"
+` + tt.line + "\n"
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(cfgContent), 0o600); err != nil {
+				t.Fatalf("failed to write config: %v", err)
+			}
+			cfg, err := config.Load(path)
+			if err == nil {
+				t.Fatalf("expected error for legacy field %s", tt.field)
+			}
+			if cfg != nil {
+				t.Fatalf("expected nil config on legacy field %s, got %+v", tt.field, cfg)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, tt.field) || !strings.Contains(msg, "not found") {
+				t.Fatalf("expected strict unknown field error mentioning %q, got: %v", tt.field, msg)
+			}
+		})
+	}
+}
+
+func TestLoad_UnknownFieldsRejected(t *testing.T) {
+	cfgContent := `
+jenkins:
+  base_url: "https://jenkins.example.com"
+  unexpected_key: "value"
+gitea:
+  base_url: "https://gitea.example.com"
+  token: "secret"
+unknown_section:
+  foo: bar
+repositories:
+  - name: "org/repo"
+    unexpected_repository_key: "value"
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(cfgContent), 0o600); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+	cfg, err := config.Load(path)
+	if err == nil {
+		t.Fatal("expected error for unknown configuration fields")
+	}
+	if cfg != nil {
+		t.Fatalf("expected nil config on unknown fields, got %+v", cfg)
 	}
 }

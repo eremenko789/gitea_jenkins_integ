@@ -479,3 +479,70 @@ func commentsContainStatusMarker(comments []issueComment) bool {
 	}
 	return false
 }
+
+// TestE2E_TriggerEventSelectionReopened проверяет выбор события триггером:
+// триггер с events: [opened] публикует комментарий только при создании PR,
+// а триггер с events: [reopened] — только при повторном открытии PR.
+func TestE2E_TriggerEventSelectionReopened(t *testing.T) {
+	fx := mustFixture(t)
+	sc := newScenario(
+		"trigger-event-selection-reopened",
+		"PR в репозитории с двумя триггерами jenkins_job_link (events: [opened] и events: [reopened]): при создании публикуется комментарий opened-триггера, при повторном открытии — отдельный комментарий reopened-триггера.",
+	)
+	t.Cleanup(func() { sc.finish(t) })
+
+	branch := "e2e/reopened-" + uniq
+	filePath := "docs/reopened-" + uniq + ".md"
+	pr := fx.openPR(t, sc, repoDemo, branch, filePath, "reopen", "feat: add reopened trigger note "+uniq, "E2E reopened trigger "+uniq)
+
+	sc.sc.GiteaURL = fx.giteaPRURL(repoDemo, pr.Number)
+	sc.sc.GiteaTitle = fmt.Sprintf("PR #%d — выбор события триггером (reopened)", pr.Number)
+
+	jobName := fx.createJenkinsJob(t, sc, pr.Number, fmt.Sprintf("E2E build for pull request #%d (reopened trigger)", pr.Number))
+	sc.sc.JenkinsURL = fx.jenkinsJobURL(jobName)
+	sc.sc.JenkinsTitle = fmt.Sprintf("Джоба %s — создана для PR со сценарием reopened", jobName)
+
+	openedRequired := []string{"Jenkins job", jobName, "detected:"}
+	openedComments := fx.waitComment(t, sc, repoDemo, pr.Number, openedRequired, waitTimeout)
+	sc.check(t, "комментарий opened-триггера при создании PR",
+		containsComment(openedComments, openedRequired),
+		"комментарий содержит: "+strings.Join(openedRequired, ", "),
+		fmt.Sprintf("найдено комментариев: %d", len(openedComments)))
+	sc.check(t, "комментарий reopened-триггера не публикуется при opened",
+		!containsComment(openedComments, []string{"on reopened:"}),
+		"нет комментария с on reopened:",
+		fmt.Sprintf("найдено комментариев: %d", len(openedComments)))
+
+	sc.requireNoError(t, "закрыть PR", fx.gitea.closePR(repoDemo, pr.Number))
+	sc.requireNoError(t, "дождаться закрытия PR", waitFor(10*time.Second, "PR закрыт", func() (bool, error) {
+		current, err := fx.gitea.getPR(repoDemo, pr.Number)
+		if err != nil {
+			return false, err
+		}
+		return current.State == "closed", nil
+	}))
+	sc.requireNoError(t, "повторно открыть PR", fx.gitea.reopenPR(repoDemo, pr.Number))
+
+	reopenedRequired := []string{"on reopened:", jobName, fx.jenkinsJobURL(jobName)}
+	comments := fx.waitComment(t, sc, repoDemo, pr.Number, reopenedRequired, waitTimeout)
+	sc.check(t, "комментарий reopened-триггера при повторном открытии PR",
+		containsComment(comments, reopenedRequired),
+		"комментарий содержит: "+strings.Join(reopenedRequired, ", "),
+		fmt.Sprintf("найдено комментариев: %d", len(comments)))
+
+	detectedCount, reopenedCount := 0, 0
+	for _, c := range comments {
+		if strings.Contains(c.Body, "detected:") && strings.Contains(c.Body, jobName) {
+			detectedCount++
+		}
+		if strings.Contains(c.Body, "on reopened:") && strings.Contains(c.Body, jobName) {
+			reopenedCount++
+		}
+	}
+	sc.check(t, "opened-триггер не сработал повторно на reopened", detectedCount == 1,
+		"1 комментарий opened-триггера", fmt.Sprintf("%d комментариев", detectedCount))
+	sc.check(t, "reopened-триггер опубликовал один комментарий", reopenedCount == 1,
+		"1 комментарий reopened-триггера", fmt.Sprintf("%d комментариев", reopenedCount))
+
+	fx.captureFinalState(t, sc, repoDemo, pr.Number, pr.Head.SHA)
+}

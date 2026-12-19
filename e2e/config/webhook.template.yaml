@@ -19,12 +19,31 @@ gitea:
 
 repositories:
   - name: "e2e/demo"
-    job_root: ""
-    job_pattern: "^PR-{{ .Number }}-build$"
-    poll_interval: 500ms
-    timeout: 15s
-    success_comment_template: "✅ Jenkins job {{ .JobName }} detected: {{ .JobURL }}"
-    failure_comment_template: "⚠️ Jenkins job not detected for PR {{ .Number }} within timeout ({{ .Timeout }})."
+    triggers:
+      - name: jenkins-job
+        type: jenkins_job_link
+        events: [opened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: ""
+          job_pattern: "^PR-{{ .Number }}-build$"
+          initial_delay: 0s
+          poll_interval: 500ms
+          timeout: 15s
+          success_comment_template: "✅ Jenkins job {{ .JobName }} detected: {{ .JobURL }}"
+          failure_comment_template: "⚠️ Jenkins job not detected for PR {{ .Number }} within timeout ({{ .Timeout }})."
+      - name: jenkins-job-reopened
+        type: jenkins_job_link
+        events: [reopened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: ""
+          job_pattern: "^PR-{{ .Number }}-build$"
+          initial_delay: 0s
+          poll_interval: 500ms
+          timeout: 15s
+          success_comment_template: "♻️ Jenkins job {{ .JobName }} on reopened: {{ .JobURL }}"
+          failure_comment_template: "⚠️ Jenkins job not detected on reopened for PR {{ .Number }} within timeout ({{ .Timeout }})."
     checks:
       - name: file-blacklist
         type: file_blacklist
@@ -51,12 +70,19 @@ repositories:
           skip_merge_commits: true
 
   - name: "e2e/openprs"
-    job_root: ""
-    job_pattern: "^openprs-PR-{{ .Number }}-build$"
-    poll_interval: 500ms
-    timeout: 15s
-    success_comment_template: "✅ Jenkins job {{ .JobName }} detected: {{ .JobURL }}"
-    failure_comment_template: "⚠️ Jenkins job not detected for PR {{ .Number }} within timeout ({{ .Timeout }})."
+    triggers:
+      - name: jenkins-job
+        type: jenkins_job_link
+        events: [opened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: ""
+          job_pattern: "^openprs-PR-{{ .Number }}-build$"
+          initial_delay: 0s
+          poll_interval: 500ms
+          timeout: 15s
+          success_comment_template: "✅ Jenkins job {{ .JobName }} detected: {{ .JobURL }}"
+          failure_comment_template: "⚠️ Jenkins job not detected for PR {{ .Number }} within timeout ({{ .Timeout }})."
     checks:
       - name: open-prs
         type: open_prs
@@ -72,8 +98,15 @@ repositories:
             - "^\\[FIX_AUTOMERGE\\] .*$"
 
   - name: "e2e/timeout"
-    job_root: ""
-    job_pattern: "^PR-{{ .Number }}-timeout$"
-    poll_interval: 500ms
-    timeout: 3s
-    failure_comment_template: "⚠️ Jenkins job not detected for PR {{ .Number }} within timeout ({{ .Timeout }})."
+    triggers:
+      - name: jenkins-job
+        type: jenkins_job_link
+        events: [opened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: ""
+          job_pattern: "^PR-{{ .Number }}-timeout$"
+          initial_delay: 0s
+          poll_interval: 500ms
+          timeout: 3s
+          failure_comment_template: "⚠️ Jenkins job not detected for PR {{ .Number }} within timeout ({{ .Timeout }})."

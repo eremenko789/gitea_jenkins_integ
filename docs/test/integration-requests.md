@@ -48,7 +48,7 @@ Authorization: Basic <base64(username:api_token)>
 
 ### Список джоб в папке (job_root)
 
-При `job_root: "folder/subfolder"` путь к API формируется как `/job/folder/job/subfolder/api/json`.
+При `jenkins_job_link.job_root: "folder/subfolder"` путь к API формируется как `/job/folder/job/subfolder/api/json`.
 
 **Запрос:**
 
@@ -263,7 +263,7 @@ Authorization: token your_access_token
 
 ### Пример минимального payload (opened)
 
-Поиск джобы Jenkins выполняется только для `action` = `opened`. Проверки из `repositories[].checks` выполняются для `opened`, `synchronized` и `reopened`. Репозиторий без этого поля не проверяется. Для статуса коммита в payload нужны `pull_request.base.ref` и `pull_request.head.sha`.
+Проверки из `repositories[].checks` выполняются для `opened`, `synchronized` и `reopened`. Триггеры из `repositories[].triggers` выполняются после проверок для тех действий и целевых веток, которые указаны в их `events` и `target_branches` (например, триггер `jenkins_job_link` с `events: [opened]` ищет джобу Jenkins только при создании PR). Для статуса коммита в payload нужны `pull_request.base.ref` и `pull_request.head.sha`.
 
 **Тело запроса (JSON):**
 
@@ -293,7 +293,7 @@ Authorization: token your_access_token
 }
 ```
 
-Для обновления коммитов замените `"action": "synchronized"`: выполняются только проверки, поиск джобы Jenkins не запускается. Для повторного открытия — `"action": "reopened"`, поведение то же.
+Для обновления коммитов замените `"action": "synchronized"`: выполняются только проверки и применимые к этому действию триггеры (триггер с `events: [opened]` не запускается). Для повторного открытия — `"action": "reopened"`, проверки выполняются, а поиск джобы Jenkins запускается только триггером, в чьём `events` указано `reopened`.
 
 ### Пример запроса с подписью (curl)
 

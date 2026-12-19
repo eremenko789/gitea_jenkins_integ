@@ -2,7 +2,7 @@
 
 ## Обзор
 
-Микросервис на Go, принимающий вебхуки от Gitea о Pull Request. Для правил из `repositories[].checks` публикует статус коммита: проверка чёрного списка файлов (`file_blacklist`), проверка всех коммитов PR на формат Conventional Commits (`conventional_commits`) и проверка наличия открытых PR с названием по регулярному выражению (`open_prs`) с привязкой к репозиторию и целевой ветке. Для настроенных репозиториев при создании PR ожидает джобу Jenkins и оставляет комментарий.
+Микросервис на Go, принимающий вебхуки от Gitea о Pull Request. Для правил из `repositories[].checks` публикует статус коммита: проверка чёрного списка файлов (`file_blacklist`), проверка всех коммитов PR на формат Conventional Commits (`conventional_commits`) и проверка наличия открытых PR с названием по регулярному выражению (`open_prs`) с привязкой к репозиторию и целевой ветке. Затем выполняет применимые триггеры из `repositories[].triggers` в порядке объявления: триггер `jenkins_job_link` по выбранным событиям и целевым веткам ожидает джобу Jenkins (с `initial_delay` перед первым опросом) и оставляет комментарий.
 
 Источники истины: [README.md](../README.md), [config.example.yaml](../config.example.yaml), [internal/config/config.go](../internal/config/config.go), [Makefile](../Makefile), [.github/workflows/ci.yml](../.github/workflows/ci.yml).
 

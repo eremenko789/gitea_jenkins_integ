@@ -26,7 +26,7 @@ type capturingJenkins struct {
 	pattern string
 }
 
-func (c *capturingJenkins) WaitForJob(_ context.Context, pattern *regexp.Regexp, _ string, _, _ time.Duration) (*jenkins.Job, error) {
+func (c *capturingJenkins) WaitForJob(_ context.Context, pattern *regexp.Regexp, _ string, _, _, _ time.Duration) (*jenkins.Job, error) {
 	c.mu.Lock()
 	c.pattern = pattern.String()
 	c.mu.Unlock()
@@ -98,11 +98,10 @@ func TestProcessor_PullRequestNumberFallbackForCheckRequestsAndFailureComment(t 
 }
 
 func TestProcessor_PullRequestNumberFallbackForJenkinsSuccessComment(t *testing.T) {
-	cfg := blacklistConfig(t, []config.RepositoryRule{{
-		Name:                   "org/repo",
+	cfg := blacklistConfig(t, []config.RepositoryRule{jenkinsRepo("org/repo", &config.JenkinsJobLinkTrigger{
 		JobPattern:             `^job-{{ .Number }}$`,
 		SuccessCommentTemplate: "success for {{ .Number }} {{ .JobName }}",
-	}})
+	})})
 	jc := &capturingJenkins{job: &jenkins.Job{Name: "job-77", URL: "https://j/job-77"}}
 	gc := &recordingGitea{}
 	gc.wg.Add(1)
@@ -139,11 +138,10 @@ func TestProcessor_PullRequestNumberFallbackForJenkinsSuccessComment(t *testing.
 }
 
 func TestProcessor_PullRequestNumberFallbackForJenkinsFailureComment(t *testing.T) {
-	cfg := blacklistConfig(t, []config.RepositoryRule{{
-		Name:                   "org/repo",
+	cfg := blacklistConfig(t, []config.RepositoryRule{jenkinsRepo("org/repo", &config.JenkinsJobLinkTrigger{
 		JobPattern:             `^job-{{ .Number }}$`,
 		FailureCommentTemplate: "failure for {{ .Number }}",
-	}})
+	})})
 	jc := &capturingJenkins{err: context.DeadlineExceeded}
 	gc := &recordingGitea{}
 	gc.wg.Add(1)
@@ -176,11 +174,10 @@ func TestProcessor_PullRequestNumberFallbackForJenkinsFailureComment(t *testing.
 }
 
 func TestProcessor_PullRequestNumberPrefersPullRequestNumberOnMismatch(t *testing.T) {
-	cfg := blacklistConfig(t, []config.RepositoryRule{{
-		Name:                   "org/repo",
+	cfg := blacklistConfig(t, []config.RepositoryRule{jenkinsRepo("org/repo", &config.JenkinsJobLinkTrigger{
 		JobPattern:             `^job-{{ .Number }}$`,
 		SuccessCommentTemplate: "number={{ .Number }} job={{ .JobName }}",
-	}},
+	})},
 		fileRule("forbidden", "checks/forbidden", []string{"^main$"}, []string{"go.sum"}),
 		conventionalRule("commits", "checks/commits", []string{"^main$"}, nil, nil),
 	)

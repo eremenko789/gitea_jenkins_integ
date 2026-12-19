@@ -19,8 +19,7 @@ func openPRsRuleWithSkip(t *testing.T, patterns, skipPatterns []string, skipDesc
 		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
 		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
 		Repositories: []config.RepositoryRule{{
-			Name:       "org/repo",
-			JobPattern: "^x$",
+			Name:   "org/repo",
 			Checks: []config.CheckRule{{
 				Name:               "open-prs",
 				Type:               config.CheckTypeOpenPRs,

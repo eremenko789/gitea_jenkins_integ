@@ -59,6 +59,6 @@ make e2e
 ### Jenkins
 
 1. **Доступ**: сервис обращается к `GET <jenkins.base_url>/api/json` и к путям вида `/job/<job_root>/api/json?tree=jobs[name,url,fullName]`. Учётные данные — `jenkins.username` и `jenkins.api_token` (Basic Auth).
-2. **Имена джоб**: имена джоб должны соответствовать `job_pattern` для соответствующего репозитория. Паттерн может содержать Go-шаблон (например `{{ .Number }}` для номера PR). Корневая «папка» джоб задаётся в `job_root` (пустая строка — корень Jenkins).
+2. **Имена джоб**: имена джоб должны соответствовать `job_pattern` триггера `jenkins_job_link` соответствующего репозитория. Паттерн может содержать Go-шаблон (например `{{ .Number }}` для номера PR). Корневая «папка» джоб задаётся в `jenkins_job_link.job_root` (пустая строка — корень Jenkins).
 
 Проверка конфигурации и доступности перед запуском: `webhook-service check -config config.yaml`.

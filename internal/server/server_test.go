@@ -129,7 +129,7 @@ func TestNormalizeSignature(t *testing.T) {
 
 type blockingJenkins struct{}
 
-func (blockingJenkins) WaitForJob(ctx context.Context, _ *regexp.Regexp, _ string, _, _ time.Duration) (*jenkins.Job, error) {
+func (blockingJenkins) WaitForJob(ctx context.Context, _ *regexp.Regexp, _ string, _, _, _ time.Duration) (*jenkins.Job, error) {
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
@@ -137,7 +137,7 @@ func (blockingJenkins) WaitForJob(ctx context.Context, _ *regexp.Regexp, _ strin
 // quickJenkins returns immediately so the worker can finish (used when processor is started).
 type quickJenkins struct{}
 
-func (quickJenkins) WaitForJob(context.Context, *regexp.Regexp, string, time.Duration, time.Duration) (*jenkins.Job, error) {
+func (quickJenkins) WaitForJob(context.Context, *regexp.Regexp, string, time.Duration, time.Duration, time.Duration) (*jenkins.Job, error) {
 	return nil, context.DeadlineExceeded
 }
 
@@ -171,7 +171,7 @@ func TestHandleWebhook_AcceptedNoSecret(t *testing.T) {
 	cfg := &config.Config{
 		Server: config.ServerConfig{ListenAddr: ":0", WorkerPoolSize: 1, QueueSize: 10},
 		Repositories: []config.RepositoryRule{
-			{Name: "org/r", JobPattern: "^job-1$"},
+			{Name: "org/r"},
 		},
 	}
 	cfg.Jenkins.BaseURL = "https://j"
@@ -200,7 +200,7 @@ func TestHandleWebhook_AcceptedWithValidSignature(t *testing.T) {
 	cfg := &config.Config{
 		Server: config.ServerConfig{ListenAddr: ":0", WorkerPoolSize: 1, QueueSize: 10, WebhookSecret: secret},
 		Repositories: []config.RepositoryRule{
-			{Name: "org/r", JobPattern: "^job-1$"},
+			{Name: "org/r"},
 		},
 	}
 	cfg.Jenkins.BaseURL = "https://j"
@@ -381,7 +381,7 @@ func TestHandleWebhook_EnqueueFails(t *testing.T) {
 	cfg := &config.Config{
 		Server: config.ServerConfig{ListenAddr: ":0", WorkerPoolSize: 1, QueueSize: 10},
 		Repositories: []config.RepositoryRule{
-			{Name: "org/r", JobPattern: "^x$"},
+			{Name: "org/r"},
 		},
 	}
 	cfg.Jenkins.BaseURL = "https://j"

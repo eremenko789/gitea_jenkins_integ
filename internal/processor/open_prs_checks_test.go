@@ -105,7 +105,7 @@ func TestProcessor_OpenPRsFailure(t *testing.T) {
 
 func TestProcessor_OpenPRsFailureOnlyStatusWithJenkinsComment(t *testing.T) {
 	cfg := blacklistConfig(t,
-		[]config.RepositoryRule{{Name: "org/repo", JobPattern: "^job-{{ .Number }}$", SuccessCommentTemplate: "job ok"}},
+		[]config.RepositoryRule{jenkinsRepo("org/repo", &config.JenkinsJobLinkTrigger{JobPattern: "^job-{{ .Number }}$", SuccessCommentTemplate: "job ok"})},
 		openPRsRule("open-prs", "checks/open-prs", []string{"^main$"}, []string{`^WIP: `}),
 	)
 	gc := &recordingGitea{openPRs: []gitea.PullRequestSummary{
@@ -158,7 +158,10 @@ func TestProcessor_OpenPRsListError(t *testing.T) {
 }
 
 func TestProcessor_OpenPRsSkipsUnmatchedBranch(t *testing.T) {
-	cfg := blacklistConfig(t, nil, openPRsRule("open-prs", "checks/open-prs", []string{"^main$"}, []string{`^WIP`}))
+	cfg := blacklistConfig(t,
+		[]config.RepositoryRule{jenkinsRepo("org/repo", jenkinsSpec("^job-{{ .Number }}$"))},
+		openPRsRule("open-prs", "checks/open-prs", []string{"^main$"}, []string{`^WIP`}),
+	)
 	gc := &recordingGitea{openPRs: []gitea.PullRequestSummary{openPR(1, "WIP: blocked")}}
 	gc.wg.Add(1)
 	proc := processor.New(cfg, stubJenkins{job: &jenkins.Job{Name: "job-12", URL: "https://j/job-12"}}, gc, nil)

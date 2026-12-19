@@ -14,7 +14,7 @@ make e2e
 
 1. `make e2e-build` — собирает Linux-бинарник `bin/webhook-service-linux` для контейнера стенда.
 2. `make e2e-up` — поднимает в Docker Compose сервисы `gitea`, `jenkins`, `init` и `webhook-service`, ждёт готовности.
-3. `go test -tags=e2e -count=1 -v ./e2e/...` — создаёт ветки, коммиты и pull request в Gitea, проверяет статусы коммитов и комментарии, создаёт джобы и сборки Jenkins, проверяет событие `synchronized` и таймаут ожидания джобы.
+3. `go test -tags=e2e -count=1 -v ./e2e/...` — создаёт ветки, коммиты и pull request в Gitea, проверяет статусы коммитов и комментарии, создаёт джобы и сборки Jenkins, проверяет событие `synchronized`, выбор события триггером (`reopened`) и таймаут ожидания джобы.
 4. `node e2e/report/generate.mjs` — делает скриншоты Gitea и Jenkins через Playwright, генерирует Markdown и PDF.
 
 Даже если тесты упали, отчёт формируется: в нём будут отмечены проваленные сценарии и проверки.
@@ -47,7 +47,7 @@ make e2e
 | Файл/каталог | Назначение |
 |--------------|------------|
 | `docker-compose.yml` | Стенд: `gitea` (`gitea/gitea:1.22`), `jenkins` (кастомный образ с init-скриптом), `init` (одноразовая инициализация Gitea и конфига сервиса), `webhook-service`. |
-| `config/webhook.template.yaml` | Конфиг `webhook-service` для стенда: репозиторий `e2e/demo` с проверками `file_blacklist` и `conventional_commits` (шаблон джобы `^PR-{{ .Number }}-build$`), репозиторий `e2e/openprs` с проверкой `open_prs` (шаблон джобы `^openprs-PR-{{ .Number }}-build$`) и репозиторий `e2e/timeout` с шаблоном `^PR-{{ .Number }}-timeout$` и `timeout: 3s`. Плейсхолдер `${GITEA_TOKEN}` заменяется при инициализации. |
+| `config/webhook.template.yaml` | Конфиг `webhook-service` для стенда: репозиторий `e2e/demo` с проверками `file_blacklist` и `conventional_commits` и триггерами `jenkins_job_link` для `events: [opened]` (шаблон `^PR-{{ .Number }}-build$`) и `events: [reopened]`, репозиторий `e2e/openprs` с проверкой `open_prs` и триггером для `opened` (шаблон `^openprs-PR-{{ .Number }}-build$`) и репозиторий `e2e/timeout` с триггером для `opened` (`^PR-{{ .Number }}-timeout$`, `timeout: 3s`). Во всех триггерах явно указаны `target_branches: [".*"]` и `initial_delay: 0s` для быстрых предсказуемых сценариев. Плейсхолдер `${GITEA_TOKEN}` заменяется при инициализации. |
 | `init/init.sh` | Создаёт администратора Gitea `e2e`, генерирует access token со всеми scope (если токена ещё нет) и рендерит конфиг в общий volume `webhook-config`. |
 | `jenkins/Dockerfile`, `jenkins/init.groovy.d/01-security.groovy` | Образ Jenkins: отключает мастер установки, создаёт пользователя `admin/admin` и задаёт `http://localhost:8080/` как URL Jenkins. |
 | `webhook/Dockerfile` | Образ `webhook-service` на основе `debian:12` с бинарником `bin/webhook-service-linux`. |
@@ -69,6 +69,7 @@ make e2e
 | `open-prs-check-success` | PR в репозитории `e2e/openprs` без открытых PR с запрещённым названием: проверка `open_prs` публикует статус `success` с описанием успеха, комментарий проверки в PR не создаётся. |
 | `open-prs-check-failure` | В репозитории `e2e/openprs` открыт PR `WIP: Automerge failure to dev ...` и обычный PR: оба получают статус `failure`, описание содержит номер и название нарушителя, комментарий проверки `open_prs` в PR не публикуется. |
 | `open-prs-check-skipped` | В репозитории `e2e/openprs` открыт PR `WIP: Automerge failure to dev ...`, а проверяемый PR имеет название `[FIX_AUTOMERGE] ...`: проверка пропущена, публикуется статус `success` с описанием о пропуске ПР, комментарий проверки в PR не создаётся. |
+| `trigger-event-selection-reopened` | PR в репозитории `e2e/demo`: при создании публикуется комментарий триггера с `events: [opened]`, комментарий триггера с `events: [reopened]` не появляется; после закрытия и повторного открытия PR публикуется отдельный комментарий `on reopened:`, а комментарий `opened`-триггера не дублируется. |
 
 ## Переменные окружения тестов и отчёта
 

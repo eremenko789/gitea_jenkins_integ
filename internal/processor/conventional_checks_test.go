@@ -422,7 +422,7 @@ func TestProcessor_MixedChecksConventionalFailureCommentsOnce(t *testing.T) {
 
 func TestProcessor_ConventionalCommitsFailureCommentKeepsJenkinsComment(t *testing.T) {
 	cfg := blacklistConfig(t,
-		[]config.RepositoryRule{{Name: "org/repo", JobPattern: "^job-{{ .Number }}$", SuccessCommentTemplate: "job ok"}},
+		[]config.RepositoryRule{jenkinsRepo("org/repo", &config.JenkinsJobLinkTrigger{JobPattern: "^job-{{ .Number }}$", SuccessCommentTemplate: "job ok"})},
 		conventionalRule("commits", "checks/commits", []string{"^main$"}, nil, nil),
 	)
 	gc := &recordingGitea{commits: []gitea.PullRequestCommit{prCommit("abcdef1", "bad subject")}}

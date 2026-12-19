@@ -253,11 +253,23 @@ gitea:
   token: "test-token"
 repositories:
   - name: "org/missing"
-    job_root: "folder"
-    job_pattern: "^build-{{ .Number }}$"
+    triggers:
+      - name: jenkins-job
+        type: jenkins_job_link
+        events: [opened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: "folder"
+          job_pattern: "^build-{{ .Number }}$"
   - name: "org/ok"
-    job_root: "folder"
-    job_pattern: "^build-{{ .Number }}$"
+    triggers:
+      - name: jenkins-job
+        type: jenkins_job_link
+        events: [opened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: "folder"
+          job_pattern: "^build-{{ .Number }}$"
 `, jenkinsServer.URL, giteaServer.URL)
 
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
@@ -345,8 +357,14 @@ gitea:
   token: "test-token"
 repositories:
   - name: "org/repo"
-    job_root: "folder"
-    job_pattern: %q
+    triggers:
+      - name: jenkins-job
+        type: jenkins_job_link
+        events: [opened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: "folder"
+          job_pattern: %q
 `, jenkinsServer.URL, giteaServer.URL, tt.pattern)
 
 			configPath := filepath.Join(t.TempDir(), "config.yaml")
@@ -384,8 +402,14 @@ gitea:
   token: "test-token"
 repositories:
   - name: "org/repo"
-    job_root: "folder"
-    job_pattern: "^{{ .Number.Missing }}$"
+    triggers:
+      - name: jenkins-job
+        type: jenkins_job_link
+        events: [opened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: "folder"
+          job_pattern: "^{{ .Number.Missing }}$"
 `, jenkinsServer.URL, giteaServer.URL)
 
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
@@ -400,6 +424,245 @@ repositories:
 	}
 	if !strings.Contains(stdout.String(), "  ✗ Invalid job pattern") {
 		t.Fatalf("expected invalid job pattern error in output:\n%s", stdout.String())
+	}
+}
+
+func writeRawCheckConfig(t *testing.T, jenkinsURL, giteaURL, repositoriesYAML string) string {
+	t.Helper()
+	content := fmt.Sprintf(`server:
+  listen_addr: ":0"
+  webhook_secret: "s3cr3t"
+  worker_pool_size: 1
+  queue_size: 10
+jenkins:
+  base_url: "%s"
+gitea:
+  base_url: "%s"
+  token: "test-token"
+repositories:
+%s
+`, jenkinsURL, giteaURL, repositoriesYAML)
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+	return path
+}
+
+func TestRunCheck_NoJenkinsTriggersSkipsChecks(t *testing.T) {
+	var jenkinsPaths []string
+	jenkinsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		jenkinsPaths = append(jenkinsPaths, r.URL.Path)
+		if r.URL.Path == "/api/json" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(jenkinsServer.Close)
+	giteaServer := newGiteaMockServer(t)
+
+	configPath := writeRawCheckConfig(t, jenkinsServer.URL, giteaServer.URL, `  - name: "org/repo"
+    checks:
+      - name: forbidden-files
+        type: file_blacklist
+        target_branches: ["^main$"]
+        file_blacklist:
+          patterns: ["go.sum"]
+`)
+
+	var stdout, stderr bytes.Buffer
+	code := runCheck(configPath, newDiscardLogger(), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("expected exit code 0, got %d; stdout: %s; stderr: %s", code, stdout.String(), stderr.String())
+	}
+	out := stdout.String()
+	for _, unwanted := range []string{
+		"Job root",
+		"Found 1 job(s)",
+		"Job pattern",
+		"No jobs found",
+		"Invalid job pattern",
+		"Warning: Could not verify job pattern",
+	} {
+		if strings.Contains(out, unwanted) {
+			t.Fatalf("did not expect %q in output when no triggers:\n%s", unwanted, out)
+		}
+	}
+	if !strings.Contains(out, "Summary: 6 checks passed, 0 errors, 0 warnings") {
+		t.Fatalf("unexpected summary:\n%s", out)
+	}
+	for _, path := range jenkinsPaths {
+		if path != "/api/json" {
+			t.Fatalf("unexpected Jenkins Jenkins request path %q when no triggers", path)
+		}
+	}
+}
+
+func TestRunCheck_MultipleTriggersCheckedInOrder(t *testing.T) {
+	jenkinsServer := newJenkinsMockServer(t)
+	giteaServer := newGiteaMockServer(t)
+
+	configPath := writeRawCheckConfig(t, jenkinsServer.URL, giteaServer.URL, `  - name: "org/repo"
+    triggers:
+      - name: first
+        type: jenkins_job_link
+        events: [opened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: "folder"
+          job_pattern: "^build-{{ .Number }}$"
+          initial_delay: 0s
+      - name: second
+        type: jenkins_job_link
+        events: [reopened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: ""
+          job_pattern: "^build-{{ .Title }}$"
+          initial_delay: 0s
+`)
+
+	var stdout, stderr bytes.Buffer
+	code := runCheck(configPath, newDiscardLogger(), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("expected exit code 0, got %d; stdout: %s; stderr: %s", code, stdout.String(), stderr.String())
+	}
+	out := stdout.String()
+	firstIdx := strings.Index(out, `  ✓ Job root "folder" exists in Jenkins`)
+	secondIdx := strings.Index(out, `  ✓ Found 1 job(s) in root "root"`)
+	if firstIdx < 0 || secondIdx < 0 || firstIdx > secondIdx {
+		t.Fatalf("expected triggers checked in declaration order (folder then root):\n%s", out)
+	}
+	if strings.Count(out, "  ✓ Job pattern matches at least one job") != 2 {
+		t.Fatalf("expected both triggers pattern checks to pass:\n%s", out)
+	}
+	if !strings.Contains(out, "Summary: 11 checks passed, 0 errors, 0 warnings") {
+		t.Fatalf("unexpected summary:\n%s", out)
+	}
+}
+
+func TestRunCheck_TriggerJobRootErrorDoesNotStopOthers(t *testing.T) {
+	jenkinsServer := newJenkinsMockServer(t)
+	giteaServer := newGiteaMockServer(t)
+
+	configPath := writeRawCheckConfig(t, jenkinsServer.URL, giteaServer.URL, `  - name: "org/repo"
+    triggers:
+      - name: broken-root
+        type: jenkins_job_link
+        events: [opened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: "missing"
+          job_pattern: "^build-{{ .Number }}$"
+      - name: good
+        type: jenkins_job_link
+        events: [opened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: "folder"
+          job_pattern: "^build-{{ .Number }}$"
+`)
+
+	var stdout, stderr bytes.Buffer
+	code := runCheck(configPath, newDiscardLogger(), &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("expected exit code 1, got %d; stdout: %s; stderr: %s", code, stdout.String(), stderr.String())
+	}
+	out := stdout.String()
+	brokenIdx := strings.Index(out, `  ✗ Job root "missing" does not exist in Jenkins`)
+	goodIdx := strings.Index(out, `  ✓ Job root "folder" exists in Jenkins`)
+	if brokenIdx < 0 || goodIdx < 0 || brokenIdx > goodIdx {
+		t.Fatalf("expected broken trigger error followed by next trigger check:\n%s", out)
+	}
+	if !strings.Contains(out, "Summary: 9 checks passed, 1 errors, 0 warnings") {
+		t.Fatalf("unexpected summary:\n%s", out)
+	}
+}
+
+func TestRunCheck_TriggerJobsListErrorDoesNotStopOthers(t *testing.T) {
+	jenkinsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/json":
+			if r.URL.RawQuery != "" {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		case "/job/folder/api/json":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"jobs":[{"name":"build-42","url":"http://jenkins.example/job/build-42","fullName":"folder/build-42"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(jenkinsServer.Close)
+	giteaServer := newGiteaMockServer(t)
+
+	configPath := writeRawCheckConfig(t, jenkinsServer.URL, giteaServer.URL, `  - name: "org/repo"
+    triggers:
+      - name: broken-list
+        type: jenkins_job_link
+        events: [opened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: ""
+          job_pattern: "^build-{{ .Number }}$"
+      - name: good
+        type: jenkins_job_link
+        events: [opened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: "folder"
+          job_pattern: "^build-{{ .Number }}$"
+`)
+
+	var stdout, stderr bytes.Buffer
+	code := runCheck(configPath, newDiscardLogger(), &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("expected exit code 1, got %d; stdout: %s; stderr: %s", code, stdout.String(), stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, `  ✗ Failed to get jobs from root "root"`) {
+		t.Fatalf("expected jobs list error for first trigger:\n%s", out)
+	}
+	if !strings.Contains(out, "  ✓ Job pattern matches at least one job") {
+		t.Fatalf("expected second trigger to still be checked:\n%s", out)
+	}
+}
+
+func TestRunCheck_TriggerPatternErrorDoesNotStopOthers(t *testing.T) {
+	jenkinsServer := newJenkinsMockServer(t)
+	giteaServer := newGiteaMockServer(t)
+
+	configPath := writeRawCheckConfig(t, jenkinsServer.URL, giteaServer.URL, `  - name: "org/repo"
+    triggers:
+      - name: broken-pattern
+        type: jenkins_job_link
+        events: [opened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: "folder"
+          job_pattern: "^build-{{ .Number }}-["
+      - name: good
+        type: jenkins_job_link
+        events: [opened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: "folder"
+          job_pattern: "^build-{{ .Number }}$"
+`)
+
+	var stdout, stderr bytes.Buffer
+	code := runCheck(configPath, newDiscardLogger(), &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("expected exit code 1, got %d; stdout: %s; stderr: %s", code, stdout.String(), stderr.String())
+	}
+	out := stdout.String()
+	invalidIdx := strings.Index(out, `  ✗ Invalid job pattern "^build-{{ .Number }}-["`)
+	matchIdx := strings.Index(out, "  ✓ Job pattern matches at least one job")
+	if invalidIdx < 0 || matchIdx < 0 || invalidIdx > matchIdx {
+		t.Fatalf("expected pattern error for first trigger followed by successful second trigger:\n%s", out)
 	}
 }
 
@@ -446,8 +709,14 @@ gitea:
   token: "test-token"
 repositories:
   - name: "org/repo"
-    job_root: "folder"
-    job_pattern: "^build-{{ .Number }}$"
+    triggers:
+      - name: jenkins-job
+        type: jenkins_job_link
+        events: [opened]
+        target_branches: [".*"]
+        jenkins_job_link:
+          job_root: "folder"
+          job_pattern: "^build-{{ .Number }}$"
 `, secretLine, jenkinsURL, giteaURL)
 
 	path := filepath.Join(t.TempDir(), "config.yaml")

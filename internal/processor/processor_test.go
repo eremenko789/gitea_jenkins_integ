@@ -15,12 +15,35 @@ import (
 	"github.com/example/gitea-jenkins-webhook/pkg/webhook"
 )
 
+func jenkinsSpec(pattern string) *config.JenkinsJobLinkTrigger {
+	return &config.JenkinsJobLinkTrigger{JobPattern: pattern}
+}
+
+func jenkinsTrigger(name string, events, branches []string, spec *config.JenkinsJobLinkTrigger) config.TriggerRule {
+	return config.TriggerRule{
+		Name:           name,
+		Type:           config.TriggerTypeJenkinsJobLink,
+		Events:         events,
+		TargetBranches: branches,
+		JenkinsJobLink: spec,
+	}
+}
+
+func jenkinsRepo(name string, spec *config.JenkinsJobLinkTrigger) config.RepositoryRule {
+	return config.RepositoryRule{
+		Name: name,
+		Triggers: []config.TriggerRule{
+			jenkinsTrigger("jenkins-job", []string{"opened"}, []string{".*"}, spec),
+		},
+	}
+}
+
 type stubJenkins struct {
 	job *jenkins.Job
 	err error
 }
 
-func (s stubJenkins) WaitForJob(ctx context.Context, _ *regexp.Regexp, _ string, timeout, interval time.Duration) (*jenkins.Job, error) {
+func (s stubJenkins) WaitForJob(ctx context.Context, _ *regexp.Regexp, _ string, timeout, interval, initialDelay time.Duration) (*jenkins.Job, error) {
 	return s.job, s.err
 }
 
@@ -75,10 +98,7 @@ func TestProcessor_PostsSuccessComment(t *testing.T) {
 			Token:   "token",
 		},
 		Repositories: []config.RepositoryRule{
-			{
-				Name:       "org/repo",
-				JobPattern: `^job-{{ .Number }}$`,
-			},
+			jenkinsRepo("org/repo", jenkinsSpec(`^job-{{ .Number }}$`)),
 		},
 	}
 	if err := cfg.Validate(); err != nil {
@@ -137,11 +157,10 @@ func TestProcessor_PostsFailureCommentWhenNoJobFound(t *testing.T) {
 			Token:   "token",
 		},
 		Repositories: []config.RepositoryRule{
-			{
-				Name:                   "org/repo",
+			jenkinsRepo("org/repo", &config.JenkinsJobLinkTrigger{
 				JobPattern:             `^job-{{ .Number }}$`,
 				FailureCommentTemplate: "failure for {{ .Number }}",
-			},
+			}),
 		},
 	}
 	if err := cfg.Validate(); err != nil {
@@ -201,7 +220,7 @@ func TestProcessor_EnqueueNotStarted(t *testing.T) {
 		Server:       config.ServerConfig{WorkerPoolSize: 1, QueueSize: 10},
 		Jenkins:      config.JenkinsConfig{BaseURL: "https://j"},
 		Gitea:        config.GiteaConfig{BaseURL: "https://g", Token: "t"},
-		Repositories: []config.RepositoryRule{{Name: "org/repo", JobPattern: "^x$"}},
+		Repositories: []config.RepositoryRule{{Name: "org/repo"}},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
@@ -225,7 +244,7 @@ func TestProcessor_EnqueueQueueFull(t *testing.T) {
 		Server:       config.ServerConfig{WorkerPoolSize: 1, QueueSize: 2},
 		Jenkins:      config.JenkinsConfig{BaseURL: "https://j", Timeout: time.Hour},
 		Gitea:        config.GiteaConfig{BaseURL: "https://g", Token: "t"},
-		Repositories: []config.RepositoryRule{{Name: "org/repo", JobPattern: "^x$"}},
+		Repositories: []config.RepositoryRule{jenkinsRepo("org/repo", jenkinsSpec("^x$"))},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
@@ -319,7 +338,7 @@ type blockingStubJenkins struct {
 	enteredOnce sync.Once
 }
 
-func (b *blockingStubJenkins) WaitForJob(ctx context.Context, _ *regexp.Regexp, _ string, _, _ time.Duration) (*jenkins.Job, error) {
+func (b *blockingStubJenkins) WaitForJob(ctx context.Context, _ *regexp.Regexp, _ string, _, _, _ time.Duration) (*jenkins.Job, error) {
 	b.enteredOnce.Do(func() { close(b.entered) }) // одноразовый сигнал тесту: воркер забрал событие и вошёл сюда
 	select {
 	case <-b.unblock:
@@ -333,7 +352,7 @@ func TestProcessor_StartIdempotent(t *testing.T) {
 		Server:       config.ServerConfig{WorkerPoolSize: 1, QueueSize: 10},
 		Jenkins:      config.JenkinsConfig{BaseURL: "https://j"},
 		Gitea:        config.GiteaConfig{BaseURL: "https://g", Token: "t"},
-		Repositories: []config.RepositoryRule{{Name: "org/repo", JobPattern: "^x$"}},
+		Repositories: []config.RepositoryRule{{Name: "org/repo"}},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
@@ -349,7 +368,7 @@ func TestProcessor_StopWithoutStart(t *testing.T) {
 		Server:       config.ServerConfig{WorkerPoolSize: 1, QueueSize: 10},
 		Jenkins:      config.JenkinsConfig{BaseURL: "https://j"},
 		Gitea:        config.GiteaConfig{BaseURL: "https://g", Token: "t"},
-		Repositories: []config.RepositoryRule{{Name: "org/repo", JobPattern: "^x$"}},
+		Repositories: []config.RepositoryRule{{Name: "org/repo"}},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
@@ -363,7 +382,7 @@ func TestProcessor_ProcessEvent_RepoNotConfigured(t *testing.T) {
 		Server:       config.ServerConfig{WorkerPoolSize: 1, QueueSize: 10},
 		Jenkins:      config.JenkinsConfig{BaseURL: "https://j"},
 		Gitea:        config.GiteaConfig{BaseURL: "https://g", Token: "t"},
-		Repositories: []config.RepositoryRule{{Name: "org/repo", JobPattern: "^x$"}},
+		Repositories: []config.RepositoryRule{{Name: "org/repo"}},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
@@ -395,7 +414,7 @@ func TestProcessor_ProcessEvent_IgnoredAction(t *testing.T) {
 		Server:       config.ServerConfig{WorkerPoolSize: 1, QueueSize: 10},
 		Jenkins:      config.JenkinsConfig{BaseURL: "https://j"},
 		Gitea:        config.GiteaConfig{BaseURL: "https://g", Token: "t"},
-		Repositories: []config.RepositoryRule{{Name: "org/repo", JobPattern: "^x$"}},
+		Repositories: []config.RepositoryRule{jenkinsRepo("org/repo", jenkinsSpec("^x$"))},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
@@ -432,7 +451,7 @@ func TestProcessor_ProcessEvent_EmptyRepoName(t *testing.T) {
 		Server:       config.ServerConfig{WorkerPoolSize: 1, QueueSize: 10},
 		Jenkins:      config.JenkinsConfig{BaseURL: "https://j"},
 		Gitea:        config.GiteaConfig{BaseURL: "https://g", Token: "t"},
-		Repositories: []config.RepositoryRule{{Name: "org/repo", JobPattern: "^x$"}},
+		Repositories: []config.RepositoryRule{{Name: "org/repo"}},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
@@ -469,7 +488,7 @@ func TestProcessor_WaitForJobReturnsError(t *testing.T) {
 			Timeout:      time.Second,
 		},
 		Gitea:        config.GiteaConfig{BaseURL: "https://g", Token: "t"},
-		Repositories: []config.RepositoryRule{{Name: "org/repo", JobPattern: `^x$`}},
+		Repositories: []config.RepositoryRule{jenkinsRepo("org/repo", jenkinsSpec(`^x$`))},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
@@ -509,7 +528,7 @@ func TestProcessor_PostCommentFails(t *testing.T) {
 		},
 		Gitea: config.GiteaConfig{BaseURL: "https://gitea.example.com", Token: "t"},
 		Repositories: []config.RepositoryRule{
-			{Name: "org/repo", JobPattern: `^job-{{ .Number }}$`},
+			jenkinsRepo("org/repo", jenkinsSpec(`^job-{{ .Number }}$`)),
 		},
 	}
 	if err := cfg.Validate(); err != nil {
@@ -545,7 +564,7 @@ func TestProcessor_InvalidCommentTemplate(t *testing.T) {
 		},
 		Gitea: config.GiteaConfig{BaseURL: "https://g", Token: "t"},
 		Repositories: []config.RepositoryRule{
-			{Name: "org/repo", JobPattern: `^x$`, SuccessCommentTemplate: "{{ .Number "}, // unclosed
+			jenkinsRepo("org/repo", &config.JenkinsJobLinkTrigger{JobPattern: `^x$`, SuccessCommentTemplate: "{{ .Number "}),
 		},
 	}
 	if err := cfg.Validate(); err != nil {
@@ -581,7 +600,7 @@ func TestProcessor_ProcessEvent_InvalidJobPattern(t *testing.T) {
 		Jenkins: config.JenkinsConfig{BaseURL: "https://j"},
 		Gitea:   config.GiteaConfig{BaseURL: "https://g", Token: "t"},
 		Repositories: []config.RepositoryRule{
-			{Name: "org/repo", JobPattern: "["}, // "[" is invalid regex
+			jenkinsRepo("org/repo", jenkinsSpec("[")), // "[" is invalid regex
 		},
 	}
 	if err := cfg.Validate(); err != nil {

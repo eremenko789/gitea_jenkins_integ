@@ -17,12 +17,13 @@ import (
 	"github.com/example/gitea-jenkins-webhook/internal/gitea"
 	"github.com/example/gitea-jenkins-webhook/internal/jenkins"
 	"github.com/example/gitea-jenkins-webhook/internal/jobpattern"
+	"github.com/example/gitea-jenkins-webhook/internal/triggers"
 	"github.com/example/gitea-jenkins-webhook/pkg/webhook"
 )
 
 // JenkinsClient определяет интерфейс для работы с задачами Jenkins.
 type JenkinsClient interface {
-	WaitForJob(ctx context.Context, pattern *regexp.Regexp, jobRoot string, timeout, interval time.Duration) (*jenkins.Job, error)
+	WaitForJob(ctx context.Context, pattern *regexp.Regexp, jobRoot string, timeout, interval, initialDelay time.Duration) (*jenkins.Job, error)
 }
 
 // GiteaClient определяет интерфейс для публикации комментариев и статусов в Gitea.
@@ -142,9 +143,7 @@ func (p *Processor) worker(id int) {
 // processEvent обрабатывает одно событие pull request:
 // - проверяет наличие правила репозитория
 // - выполняет проверки этого репозитория и публикует статус коммита
-// - для Jenkins обрабатывает только создание pull request (opened)
-// - ожидает появления задачи Jenkins по шаблону
-// - публикует комментарий в Gitea с результатом
+// - выполняет применимые триггеры репозитория в порядке объявления
 func (p *Processor) processEvent(ctx context.Context, evt webhook.PullRequestEvent) {
 	p.log.Debug("processing event",
 		"action", evt.Action,
@@ -166,92 +165,136 @@ func (p *Processor) processEvent(ctx context.Context, evt webhook.PullRequestEve
 	prNumber := p.effectivePullRequestNumber(evt)
 
 	p.runChecks(ctx, evt, rule, prNumber)
+	p.runTriggers(ctx, evt, rule, prNumber)
+}
 
-	p.log.Debug("repository rule found",
-		"repo", evt.Repository.FullName,
-		"rule_name", rule.Name,
-		"job_pattern", rule.JobPattern,
-		"job_root", rule.JobRoot,
-		"timeout", rule.Timeout,
-		"poll_interval", rule.PollInterval)
-
-	if !isJenkinsAction(evt.Action) {
-		p.log.Info("ignoring pull request action for jenkins", "action", evt.Action)
+// runTriggers выполняет применимые к событию триггеры репозитория в порядке объявления.
+func (p *Processor) runTriggers(ctx context.Context, evt webhook.PullRequestEvent, rule config.RepositoryRule, prNumber int64) {
+	if len(rule.Triggers) == 0 {
+		return
+	}
+	base := evt.PullRequest.Base.Ref
+	applicable := triggers.Applicable(rule.Triggers, evt.Action, base)
+	if len(applicable) == 0 {
+		p.log.Debug("no triggers match event or target branch",
+			"repo", evt.Repository.FullName,
+			"pr", prNumber,
+			"action", evt.Action,
+			"base", base)
 		return
 	}
 
-	ctx = context.WithValue(ctx, "repository", evt.Repository.FullName)
-	p.log.Info("processing pull request",
+	p.log.Debug("running applicable triggers",
 		"repo", evt.Repository.FullName,
 		"pr", prNumber,
-		"title", evt.PullRequest.Title)
+		"action", evt.Action,
+		"count", len(applicable))
+	for _, trigger := range applicable {
+		switch trigger.Type {
+		case config.TriggerTypeJenkinsJobLink:
+			p.runJenkinsJobLinkTrigger(ctx, evt, trigger, prNumber)
+		default:
+			p.log.Error("unsupported trigger type",
+				"repo", evt.Repository.FullName,
+				"pr", prNumber,
+				"trigger", trigger.Name,
+				"type", trigger.Type)
+		}
+	}
+}
+
+// runJenkinsJobLinkTrigger выполняет триггер jenkins_job_link: рендерит job_pattern,
+// ожидает появления задачи Jenkins с учётом initial_delay и публикует комментарий.
+// Ошибки логируются и завершают только текущий триггер.
+func (p *Processor) runJenkinsJobLinkTrigger(ctx context.Context, evt webhook.PullRequestEvent, trigger config.TriggerRule, prNumber int64) {
+	if trigger.JenkinsJobLink == nil {
+		p.log.Error("trigger jenkins_job_link settings missing",
+			"repo", evt.Repository.FullName,
+			"pr", prNumber,
+			"trigger", trigger.Name)
+		return
+	}
+	spec := trigger.JenkinsJobLink
+
+	ctx = context.WithValue(ctx, "repository", evt.Repository.FullName)
+	p.log.Info("processing pull request trigger",
+		"repo", evt.Repository.FullName,
+		"pr", prNumber,
+		"title", evt.PullRequest.Title,
+		"trigger", trigger.Name)
 
 	data := map[string]any{
 		"Number":  prNumber,
 		"Title":   evt.PullRequest.Title,
 		"Repo":    evt.Repository.FullName,
 		"Sender":  evt.Sender.Login,
-		"Timeout": rule.Timeout,
+		"Timeout": spec.Timeout,
 	}
 
-	var (
-		jobFound *jenkins.Job
-		pattern  string
-		err      error
-	)
-
 	p.log.Debug("processing job pattern",
-		"pattern_template", rule.JobPattern)
-	pattern, err = jobpattern.Render(rule.JobPattern, data)
+		"trigger", trigger.Name,
+		"pattern_template", spec.JobPattern)
+	pattern, err := jobpattern.Render(spec.JobPattern, data)
 	if err != nil {
 		p.log.Error("failed to execute pattern template",
 			"err", err,
-			"pattern_template", rule.JobPattern)
+			"trigger", trigger.Name,
+			"pattern_template", spec.JobPattern)
 		return
 	}
 	p.log.Debug("pattern template executed",
+		"trigger", trigger.Name,
 		"compiled_pattern", pattern)
 	re, err := regexp.Compile(pattern)
 	if err != nil {
 		p.log.Error("invalid regex pattern",
+			"trigger", trigger.Name,
 			"pattern", pattern,
 			"err", err)
 		return
 	}
 
+	initialDelay := spec.EffectiveInitialDelay()
 	p.log.Info("waiting for jenkins job",
+		"trigger", trigger.Name,
 		"pattern", pattern,
-		"job_root", rule.JobRoot,
-		"timeout", rule.Timeout,
-		"poll_interval", rule.PollInterval)
-	jobFound, err = p.jc.WaitForJob(ctx, re, rule.JobRoot, rule.Timeout, rule.PollInterval)
+		"job_root", spec.JobRoot,
+		"timeout", spec.Timeout,
+		"poll_interval", spec.PollInterval,
+		"initial_delay", initialDelay)
+	jobFound, err := p.jc.WaitForJob(ctx, re, spec.JobRoot, spec.Timeout, spec.PollInterval, initialDelay)
 	if err == nil && jobFound != nil {
 		p.log.Info("jenkins job detected",
+			"trigger", trigger.Name,
 			"job", jobFound.Name,
 			"url", jobFound.URL,
 			"full_name", jobFound.FullName)
 	} else if errors.Is(err, context.DeadlineExceeded) || jobFound == nil {
 		p.log.Warn("jenkins job not found within timeout",
+			"trigger", trigger.Name,
 			"pattern", pattern,
-			"timeout", rule.Timeout)
+			"timeout", spec.Timeout)
 	} else if err != nil {
 		p.log.Error("error waiting for jenkins job",
+			"trigger", trigger.Name,
 			"pattern", pattern,
 			"err", err)
 	}
 
 	var commentTemplate string
 	if jobFound != nil {
-		commentTemplate = rule.SuccessCommentTemplate
+		commentTemplate = spec.SuccessCommentTemplate
 		data["JobName"] = jobFound.Name
 		data["JobURL"] = jobFound.URL
 		p.log.Debug("using success comment template",
+			"trigger", trigger.Name,
 			"template", commentTemplate,
 			"job_name", jobFound.Name,
 			"job_url", jobFound.URL)
 	} else {
-		commentTemplate = rule.FailureCommentTemplate
+		commentTemplate = spec.FailureCommentTemplate
 		p.log.Debug("using failure comment template",
+			"trigger", trigger.Name,
 			"template", commentTemplate)
 	}
 
@@ -259,11 +302,13 @@ func (p *Processor) processEvent(ctx context.Context, evt webhook.PullRequestEve
 	if err != nil {
 		p.log.Error("failed to execute comment template",
 			"err", err,
+			"trigger", trigger.Name,
 			"template", commentTemplate)
 		return
 	}
 
 	p.log.Debug("comment template executed",
+		"trigger", trigger.Name,
 		"comment_body", body,
 		"body_length", len(body))
 
@@ -271,11 +316,13 @@ func (p *Processor) processEvent(ctx context.Context, evt webhook.PullRequestEve
 		p.log.Error("failed to post comment to gitea",
 			"err", err,
 			"repo", evt.Repository.FullName,
-			"pr_number", prNumber)
+			"pr_number", prNumber,
+			"trigger", trigger.Name)
 	} else {
 		p.log.Info("comment posted to Gitea",
 			"repo", evt.Repository.FullName,
 			"pr", prNumber,
+			"trigger", trigger.Name,
 			"comment_length", len(body))
 	}
 }
@@ -516,12 +563,6 @@ func isCheckAction(action string) bool {
 	default:
 		return false
 	}
-}
-
-// isJenkinsAction сообщает, нужно ли искать джобу Jenkins.
-// Поиск выполняется только при создании pull request.
-func isJenkinsAction(action string) bool {
-	return action == "opened"
 }
 
 // executeTemplate выполняет шаблон с указанными данными и возвращает результат.

@@ -56,14 +56,27 @@ func NewClient(baseURL string, username string, apiToken string, httpClient *htt
 }
 
 // WaitForJob ожидает появления задачи Jenkins, соответствующей указанному регулярному выражению.
-// Выполняет периодический опрос с указанным интервалом до истечения таймаута.
+// Сначала выдерживает initialDelay (с учётом отмены контекста), затем периодически опрашивает
+// Jenkins с указанным интервалом до истечения таймаута, который отсчитывается после задержки.
 // Возвращает найденную задачу или ошибку, если задача не найдена в течение таймаута.
-func (c *Client) WaitForJob(ctx context.Context, pattern *regexp.Regexp, jobRoot string, timeout, interval time.Duration) (*Job, error) {
+func (c *Client) WaitForJob(ctx context.Context, pattern *regexp.Regexp, jobRoot string, timeout, interval, initialDelay time.Duration) (*Job, error) {
 	c.log.Debug("waiting for Jenkins job",
 		"pattern", pattern.String(),
 		"job_root", jobRoot,
 		"timeout", timeout,
-		"poll_interval", interval)
+		"poll_interval", interval,
+		"initial_delay", initialDelay)
+
+	if initialDelay > 0 {
+		timer := time.NewTimer(initialDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			c.log.Debug("initial delay cancelled", "err", ctx.Err(), "initial_delay", initialDelay)
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

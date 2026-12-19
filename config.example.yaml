@@ -20,12 +20,35 @@ gitea:
 
 repositories:
   - name: "org/repo-one"
-    job_root: "org_name/repo_name"
-    job_pattern: "^PR-{{ .Number }}-build$"
-    poll_interval: 10s
-    timeout: 3m
-    success_comment_template: "✅ Jenkins job {{ .JobName }} готов: {{ .JobURL }}"
-    failure_comment_template: "⚠️ Не удалось обнаружить джобу для PR {{ .Number }} за {{ .Timeout }}."
+    # Необязательный список триггеров этого репозитория.
+    # Триггер применяется, если действие pull request входит в events
+    # и целевая ветка (pull_request.base.ref) совпадает хотя бы с одним
+    # регулярным выражением из target_branches.
+    # Настройки типа лежат во вложенном объекте с ключом, равным type.
+    triggers:
+      - name: jenkins-job
+        type: jenkins_job_link
+        # Допустимые события: opened, reopened, synchronized, closed, edited,
+        # labeled, unlabeled, assigned, unassigned, review_requested,
+        # review_request_removed, milestoned, demilestoned, approved, rejected, updated.
+        events:
+          - opened
+        # Регулярные выражения Go для целевой ветки PR; ".*" — все ветки.
+        target_branches:
+          - ".*"
+        jenkins_job_link:
+          # Корневая «папка» джоб в Jenkins (пустая строка — корень Jenkins).
+          job_root: "org_name/repo_name"
+          # Регулярное выражение имени джобы с Go-шаблоном ({{ .Number }} и др.).
+          job_pattern: "^PR-{{ .Number }}-build$"
+          # Ожидание перед первым опросом Jenkins. По умолчанию 10s;
+          # 0s отключает ожидание; отрицательное значение — ошибка валидации.
+          # timeout отсчитывается после истечения initial_delay.
+          initial_delay: 10s
+          poll_interval: 10s
+          timeout: 3m
+          success_comment_template: "✅ Jenkins job {{ .JobName }} готов: {{ .JobURL }}"
+          failure_comment_template: "⚠️ Не удалось обнаружить джобу для PR {{ .Number }} за {{ .Timeout }}."
     # Необязательный список проверок этого репозитория.
     # Каждое правило публикует отдельный статус коммита.
     # Общие поля одинаковы для всех типов: name, type, context, target_branches,
@@ -87,4 +110,13 @@ repositories:
           skip_description: "ПР пропущен: название относится к [FIX_AUTOMERGE]"
 
   - name: "org/repo-two"
-    job_pattern: "^deploy-repo-two-{{ .Number }}$"
+    triggers:
+      - name: jenkins-deploy
+        type: jenkins_job_link
+        events:
+          - opened
+        target_branches:
+          - ".*"
+        jenkins_job_link:
+          job_pattern: "^deploy-repo-two-{{ .Number }}$"
+          # initial_delay не задан — используется значение по умолчанию 10s.
