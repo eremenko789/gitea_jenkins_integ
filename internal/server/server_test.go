@@ -27,6 +27,14 @@ func (e errReader) Read([]byte) (int, error) {
 	return 0, e.err
 }
 
+// trackingReader запоминает факт чтения тела запроса.
+type trackingReader struct{ read bool }
+
+func (r *trackingReader) Read([]byte) (int, error) {
+	r.read = true
+	return 0, io.EOF
+}
+
 func TestHandleHealth_OK(t *testing.T) {
 	cfg := &config.Config{
 		Server:  config.ServerConfig{ListenAddr: ":0"},
@@ -265,7 +273,7 @@ func TestHandleWebhook_MissingSignature(t *testing.T) {
 }
 
 func TestHandleWebhook_UnsupportedEvent(t *testing.T) {
-	cfg := &config.Config{Server: config.ServerConfig{ListenAddr: ":0"}}
+	cfg := &config.Config{Server: config.ServerConfig{ListenAddr: ":0", WebhookSecret: "secret"}}
 	cfg.Jenkins.BaseURL = "https://j"
 	cfg.Gitea.BaseURL = "https://g"
 	cfg.Gitea.Token = "t"
@@ -275,13 +283,19 @@ func TestHandleWebhook_UnsupportedEvent(t *testing.T) {
 	proc := processor.New(cfg, blockingJenkins{}, &nopGitea{}, nil)
 	srv := New(cfg, proc, nil)
 
-	req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(minimalPRPayload()))
+	body := &trackingReader{}
+	req := httptest.NewRequest(http.MethodPost, "/webhook", body)
 	req.Header.Set("X-Gitea-Event", "push")
 	rec := httptest.NewRecorder()
 	srv.handleWebhook(rec, req)
-	// Server currently writes 204 then Error(400); first WriteHeader wins
-	if rec.Code != http.StatusNoContent && rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 204 or 400 for unsupported event, got %d", rec.Code)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unsupported event, got %d", rec.Code)
+	}
+	if got := rec.Body.String(); got != "unsupported event\n" {
+		t.Fatalf("expected body %q, got %q", "unsupported event\n", got)
+	}
+	if body.read {
+		t.Fatal("request body must not be read for unsupported event")
 	}
 }
 
