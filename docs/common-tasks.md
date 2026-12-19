@@ -6,7 +6,7 @@
 
 1. Открыть [config.example.yaml](../config.example.yaml) и при необходимости [internal/config/config.go](../internal/config/config.go) (структура `RepositoryRule`).
 2. В секцию `repositories` добавить новый элемент с обязательными полями:
-   - `name` — полное имя репозитория `owner/repo`.
+   - `name` — полное имя репозитория `owner/repo`, уникальное в пределах списка `repositories`.
    - `job_pattern` — строка regex с опциональным Go-шаблоном (например `{{ .Number }}`).
 3. При необходимости задать: `job_root`, `poll_interval`, `timeout`, `success_comment_template`, `failure_comment_template`. Если не заданы, применяются значения по умолчанию из `Validate()` (глобальные из `jenkins` и шаблоны по умолчанию).
 4. Индекс репозиториев строится автоматически при `Load()` через `buildIndex()`; отдельно менять код не нужно. Документацию по полям обновить в [docs/configuration.md](configuration.md).

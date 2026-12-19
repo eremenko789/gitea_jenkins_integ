@@ -186,6 +186,118 @@ func TestValidate_RepoMissingName(t *testing.T) {
 	}
 }
 
+func TestValidate_DuplicateRepositoryName(t *testing.T) {
+	cfg := &config.Config{
+		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
+		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
+		Repositories: []config.RepositoryRule{
+			{Name: "org/repo", JobPattern: "^x$"},
+			{Name: "org/repo", JobPattern: "^y$"},
+		},
+	}
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected error for duplicate repository name")
+	}
+	if !strings.Contains(err.Error(), `duplicate repository name "org/repo"`) {
+		t.Fatalf("error should mention duplicate repository name, got %v", err)
+	}
+}
+
+func TestValidate_DuplicateRepositoryNameNonAdjacent(t *testing.T) {
+	cfg := &config.Config{
+		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
+		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
+		Repositories: []config.RepositoryRule{
+			{Name: "org/repo", JobPattern: "^x$"},
+			{Name: "org/other", JobPattern: "^x$"},
+			{Name: "org/repo", JobPattern: "^x$"},
+		},
+	}
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected error for non-adjacent duplicate repository name")
+	}
+	if !strings.Contains(err.Error(), `duplicate repository name "org/repo"`) {
+		t.Fatalf("error should mention duplicate repository name, got %v", err)
+	}
+}
+
+func TestValidate_UniqueRepositoryNames(t *testing.T) {
+	cfg := &config.Config{
+		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
+		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
+		Repositories: []config.RepositoryRule{
+			{Name: "org/repo-one", JobPattern: "^x$"},
+			{Name: "org/repo-two", JobPattern: "^x$"},
+		},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("unique repository names must be valid: %v", err)
+	}
+}
+
+func TestLoad_DuplicateRepositoryName(t *testing.T) {
+	cfgContent := `
+jenkins:
+  base_url: "https://jenkins.example.com"
+gitea:
+  base_url: "https://gitea.example.com"
+  token: "secret"
+repositories:
+  - name: "org/repo"
+    job_pattern: "^build-{{ .Number }}$"
+  - name: "org/repo"
+    job_pattern: "^build-{{ .Number }}$"
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(cfgContent), 0o600); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+	cfg, err := config.Load(path)
+	if err == nil {
+		t.Fatal("expected error for duplicate repository name")
+	}
+	if cfg != nil {
+		t.Fatalf("expected nil config on duplicate repository name, got %+v", cfg)
+	}
+	if !strings.Contains(err.Error(), `duplicate repository name "org/repo"`) {
+		t.Fatalf("error should mention duplicate repository name, got %v", err)
+	}
+}
+
+func TestLoad_UniqueRepositoryNames(t *testing.T) {
+	cfgContent := `
+jenkins:
+  base_url: "https://jenkins.example.com"
+gitea:
+  base_url: "https://gitea.example.com"
+  token: "secret"
+repositories:
+  - name: "org/repo-one"
+    job_pattern: "^build-{{ .Number }}$"
+  - name: "org/repo-two"
+    job_pattern: "^build-{{ .Number }}$"
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(cfgContent), 0o600); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if len(cfg.Repositories) != 2 {
+		t.Fatalf("expected 2 repositories, got %d", len(cfg.Repositories))
+	}
+	if _, ok := cfg.GetRepositoryRule("org/repo-one"); !ok {
+		t.Fatal("expected repo-one rule to be registered")
+	}
+	if _, ok := cfg.GetRepositoryRule("org/repo-two"); !ok {
+		t.Fatal("expected repo-two rule to be registered")
+	}
+}
+
 func TestValidate_RepoMissingJobPattern(t *testing.T) {
 	cfg := &config.Config{
 		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
