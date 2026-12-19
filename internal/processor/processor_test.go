@@ -51,6 +51,10 @@ func (s *stubGitea) ListPullRequestCommits(context.Context, string, int64) ([]gi
 	return nil, nil
 }
 
+func (s *stubGitea) ListOpenPullRequests(context.Context, string) ([]gitea.PullRequestSummary, error) {
+	return nil, nil
+}
+
 func (s *stubGitea) CreateCommitStatus(context.Context, string, string, gitea.CommitStatus) error {
 	return nil
 }
@@ -278,6 +282,10 @@ func (noopGitea) ListPullRequestCommits(context.Context, string, int64) ([]gitea
 	return nil, nil
 }
 
+func (noopGitea) ListOpenPullRequests(context.Context, string) ([]gitea.PullRequestSummary, error) {
+	return nil, nil
+}
+
 func (noopGitea) CreateCommitStatus(context.Context, string, string, gitea.CommitStatus) error {
 	return nil
 }
@@ -294,6 +302,10 @@ func (e errorGitea) ListPullRequestFiles(context.Context, string, int64) ([]gite
 }
 
 func (e errorGitea) ListPullRequestCommits(context.Context, string, int64) ([]gitea.PullRequestCommit, error) {
+	return nil, nil
+}
+
+func (e errorGitea) ListOpenPullRequests(context.Context, string) ([]gitea.PullRequestSummary, error) {
 	return nil, nil
 }
 

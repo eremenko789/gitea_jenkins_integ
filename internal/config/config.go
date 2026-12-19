@@ -21,6 +21,11 @@ const (
 	CheckTypeFileBlacklist = "file_blacklist"
 	// CheckTypeConventionalCommits — проверка, что все коммиты pull request соответствуют Conventional Commits.
 	CheckTypeConventionalCommits = "conventional_commits"
+	// CheckTypeOpenPRs — проверка, что в репозитории нет открытых pull request с подходящим названием.
+	CheckTypeOpenPRs = "open_prs"
+
+	// DefaultOpenPRsSkipDescription — текст статуса open_prs, когда PR пропущен по skip_title_patterns.
+	DefaultOpenPRsSkipDescription = "ПР пропущен: название соответствует skip_title_patterns"
 
 	maxCommitStatusContextLen = 255
 )
@@ -78,6 +83,21 @@ type ConventionalCommitsCheck struct {
 	SkipMergeCommits *bool    `yaml:"skip_merge_commits,omitempty"`
 }
 
+// OpenPRsCheck задаёт условия проверки типа open_prs.
+// TitlePatterns — регулярные выражения Go для названия открытого pull request;
+// совпадение хотя бы одного названия с хотя бы одним выражением считается нарушением.
+// SkipTitlePatterns — регулярные выражения Go для названия текущего pull request:
+// при совпадении проверка для него пропускается и публикуется статус success.
+// SkipDescription — описание статуса при пропуске (пустое значение заменяется значением по умолчанию).
+type OpenPRsCheck struct {
+	TitlePatterns     []string `yaml:"title_patterns"`
+	SkipTitlePatterns []string `yaml:"skip_title_patterns,omitempty"`
+	SkipDescription   string   `yaml:"skip_description,omitempty"`
+
+	titlePatterns     []*regexp.Regexp `yaml:"-"`
+	skipTitlePatterns []*regexp.Regexp `yaml:"-"`
+}
+
 // CheckRule — правило проверки pull request.
 // Общие поля одинаковы для всех типов и описывают, когда проверка применяется
 // и какой статус коммита публикуется. Настройки конкретного типа лежат во вложенном
@@ -87,7 +107,8 @@ type ConventionalCommitsCheck struct {
 //  1. Завести константу CheckType*.
 //  2. Добавить структуру настроек и указатель на неё в CheckRule.
 //  3. Проверить поля в validateChecks.
-//  4. Реализовать ветку в checks.Evaluate.
+//  4. Реализовать оценку в checks.Evaluate (или в отдельной функции типа,
+//     если правилу нужны дополнительные данные, как для open_prs).
 type CheckRule struct {
 	Name               string   `yaml:"name"`
 	Type               string   `yaml:"type"`
@@ -98,6 +119,7 @@ type CheckRule struct {
 
 	FileBlacklist       *FileBlacklistCheck       `yaml:"file_blacklist,omitempty"`
 	ConventionalCommits *ConventionalCommitsCheck `yaml:"conventional_commits,omitempty"`
+	OpenPRs             *OpenPRsCheck             `yaml:"open_prs,omitempty"`
 
 	targetBranches []*regexp.Regexp `yaml:"-"`
 }
@@ -268,6 +290,10 @@ func validateRepositoryChecks(repoName string, rules []CheckRule) error {
 			if err := validateConventionalCommits(ch); err != nil {
 				return fmt.Errorf("repository %s: %w", repoName, err)
 			}
+		case CheckTypeOpenPRs:
+			if err := validateOpenPRs(ch); err != nil {
+				return fmt.Errorf("repository %s: %w", repoName, err)
+			}
 		default:
 			return fmt.Errorf("repository %s: check %q: unknown type %q", repoName, ch.Name, ch.Type)
 		}
@@ -283,6 +309,54 @@ func (ch *CheckRule) rejectForeignSpecs() error {
 	}
 	if ch.Type != CheckTypeConventionalCommits && ch.ConventionalCommits != nil {
 		return fmt.Errorf("check %q: conventional_commits settings do not belong to type %q", ch.Name, ch.Type)
+	}
+	if ch.Type != CheckTypeOpenPRs && ch.OpenPRs != nil {
+		return fmt.Errorf("check %q: open_prs settings do not belong to type %q", ch.Name, ch.Type)
+	}
+	return nil
+}
+
+// validateOpenPRs проверяет настройки проверки open_prs, компилирует
+// регулярные выражения названий и подставляет описания статуса.
+func validateOpenPRs(ch *CheckRule) error {
+	if ch.OpenPRs == nil {
+		return fmt.Errorf("check %q: open_prs settings are required", ch.Name)
+	}
+	if len(ch.OpenPRs.TitlePatterns) == 0 {
+		return fmt.Errorf("check %q: open_prs.title_patterns must not be empty", ch.Name)
+	}
+	compiled := make([]*regexp.Regexp, 0, len(ch.OpenPRs.TitlePatterns))
+	for idx, pattern := range ch.OpenPRs.TitlePatterns {
+		if strings.TrimSpace(pattern) == "" {
+			return fmt.Errorf("check %q: open_prs.title_patterns[%d] must not be empty", ch.Name, idx)
+		}
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			return fmt.Errorf("check %q: open_prs.title_patterns[%d] %q: %w", ch.Name, idx, pattern, err)
+		}
+		compiled = append(compiled, re)
+	}
+	ch.OpenPRs.titlePatterns = compiled
+	compiledSkip := make([]*regexp.Regexp, 0, len(ch.OpenPRs.SkipTitlePatterns))
+	for idx, pattern := range ch.OpenPRs.SkipTitlePatterns {
+		if strings.TrimSpace(pattern) == "" {
+			return fmt.Errorf("check %q: open_prs.skip_title_patterns[%d] must not be empty", ch.Name, idx)
+		}
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			return fmt.Errorf("check %q: open_prs.skip_title_patterns[%d] %q: %w", ch.Name, idx, pattern, err)
+		}
+		compiledSkip = append(compiledSkip, re)
+	}
+	ch.OpenPRs.skipTitlePatterns = compiledSkip
+	if ch.OpenPRs.SkipDescription == "" {
+		ch.OpenPRs.SkipDescription = DefaultOpenPRsSkipDescription
+	}
+	if ch.SuccessDescription == "" {
+		ch.SuccessDescription = "Открытых pull request с подходящим названием нет"
+	}
+	if ch.FailureDescription == "" {
+		ch.FailureDescription = "Найдены открытые pull request с подходящим названием"
 	}
 	return nil
 }
@@ -364,6 +438,54 @@ func validateFilePattern(pattern string) error {
 func (r CheckRule) MatchesTargetBranch(branch string) bool {
 	for _, re := range r.targetBranches {
 		if re.MatchString(branch) {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchesTitle сообщает, подходит ли название pull request хотя бы под одно
+// регулярное выражение из title_patterns. Если конфигурация не проходила
+// Validate, выражения компилируются на лету.
+func (c *OpenPRsCheck) MatchesTitle(title string) bool {
+	if c == nil {
+		return false
+	}
+	if len(c.titlePatterns) > 0 {
+		for _, re := range c.titlePatterns {
+			if re.MatchString(title) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, pattern := range c.TitlePatterns {
+		re, err := regexp.Compile(pattern)
+		if err == nil && re.MatchString(title) {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchesSkipTitle сообщает, нужно ли пропустить проверку open_prs для pull request
+// с указанным названием: совпадение с любым выражением из skip_title_patterns.
+// Если конфигурация не проходила Validate, выражения компилируются на лету.
+func (c *OpenPRsCheck) MatchesSkipTitle(title string) bool {
+	if c == nil {
+		return false
+	}
+	if len(c.skipTitlePatterns) > 0 {
+		for _, re := range c.skipTitlePatterns {
+			if re.MatchString(title) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, pattern := range c.SkipTitlePatterns {
+		re, err := regexp.Compile(pattern)
+		if err == nil && re.MatchString(title) {
 			return true
 		}
 	}

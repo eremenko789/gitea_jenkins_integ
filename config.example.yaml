@@ -65,5 +65,26 @@ repositories:
           # Пропускать сгенерированные Git коммиты Merge/Revert (по умолчанию true).
           skip_merge_commits: true
 
+      - name: open-prs
+        type: open_prs
+        context: "checks/open-prs"
+        target_branches:
+          - "^main$"
+          - "^dev$"
+        success_description: "Открытых pull request с подходящим названием нет"
+        failure_description: "Найдены открытые pull request с подходящим названием"
+        open_prs:
+          # Регулярные выражения Go для названия открытого PR в этом же репозитории.
+          # Если хотя бы один открытый PR подходит под любое выражение, публикуется статус failure.
+          # Комментарий в PR для этой проверки не публикуется.
+          title_patterns:
+            - "^WIP: Automerge failure to dev$"
+          # Необязательные регулярные выражения Go для названия текущего PR:
+          # при совпадении проверка пропускается и публикуется статус success.
+          skip_title_patterns:
+            - "^\\[FIX_AUTOMERGE\\] .*$"
+          # Текст статуса при пропуске (по умолчанию указывает, что ПР пропущен).
+          skip_description: "ПР пропущен: название относится к [FIX_AUTOMERGE]"
+
   - name: "org/repo-two"
     job_pattern: "^deploy-repo-two-{{ .Number }}$"

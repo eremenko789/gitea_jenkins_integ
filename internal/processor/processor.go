@@ -29,6 +29,7 @@ type GiteaClient interface {
 	PostComment(ctx context.Context, repoFullName string, issueIndex int64, body string) error
 	ListPullRequestFiles(ctx context.Context, repoFullName string, index int64) ([]gitea.PullRequestFile, error)
 	ListPullRequestCommits(ctx context.Context, repoFullName string, index int64) ([]gitea.PullRequestCommit, error)
+	ListOpenPullRequests(ctx context.Context, repoFullName string) ([]gitea.PullRequestSummary, error)
 	CreateCommitStatus(ctx context.Context, repoFullName, sha string, status gitea.CommitStatus) error
 }
 
@@ -307,12 +308,18 @@ func (p *Processor) runChecks(ctx context.Context, evt webhook.PullRequestEvent,
 
 	needFiles := false
 	needCommits := false
+	needOpenPRs := false
+	currentPRTitle := evt.PullRequest.Title
 	for _, rule := range applicable {
 		switch rule.Type {
 		case config.CheckTypeFileBlacklist:
 			needFiles = true
 		case config.CheckTypeConventionalCommits:
 			needCommits = true
+		case config.CheckTypeOpenPRs:
+			if !checks.OpenPRsSkipped(rule, currentPRTitle) {
+				needOpenPRs = true
+			}
 		}
 	}
 
@@ -321,6 +328,8 @@ func (p *Processor) runChecks(ctx context.Context, evt webhook.PullRequestEvent,
 		filesErr   error
 		commits    []checks.Commit
 		commitsErr error
+		openPRs    []checks.OpenPR
+		openPRsErr error
 		prNumber   = pullRequestNumber(evt)
 	)
 
@@ -362,12 +371,34 @@ func (p *Processor) runChecks(ctx context.Context, evt webhook.PullRequestEvent,
 		}
 	}
 
+	if needOpenPRs {
+		pullRequests, err := p.gc.ListOpenPullRequests(ctx, evt.Repository.FullName)
+		if err != nil {
+			openPRsErr = err
+			p.log.Error("failed to list open pull requests",
+				"err", err,
+				"repo", evt.Repository.FullName,
+				"pr", evt.PullRequest.Number)
+		} else {
+			openPRs = make([]checks.OpenPR, len(pullRequests))
+			for i, pr := range pullRequests {
+				openPRs[i] = checks.OpenPR{
+					Number: pr.Number,
+					Title:  pr.Title,
+				}
+			}
+		}
+	}
+
 	for _, rule := range applicable {
 		var (
 			outcome checks.Outcome
 			evalErr error
 		)
+		skippedOpenPRs := checks.OpenPRsSkipped(rule, currentPRTitle)
 		switch {
+		case skippedOpenPRs:
+			outcome, evalErr = checks.EvaluateOpenPRs(rule, currentPRTitle, openPRs)
 		case rule.Type == config.CheckTypeFileBlacklist && filesErr != nil:
 			outcome = checks.Outcome{
 				State:       checks.StateError,
@@ -378,17 +409,26 @@ func (p *Processor) runChecks(ctx context.Context, evt webhook.PullRequestEvent,
 				State:       checks.StateError,
 				Description: "Не удалось получить список коммитов pull request",
 			}
+		case rule.Type == config.CheckTypeOpenPRs && openPRsErr != nil:
+			outcome = checks.Outcome{
+				State:       checks.StateError,
+				Description: "Не удалось получить список открытых pull request",
+			}
 		default:
-			outcome, evalErr = checks.Evaluate(rule, changes, commits)
-			if evalErr != nil {
-				p.log.Error("check evaluation failed",
-					"err", evalErr,
-					"check", rule.Name,
-					"type", rule.Type)
-				outcome = checks.Outcome{
-					State:       checks.StateError,
-					Description: "Не удалось выполнить проверку",
-				}
+			if rule.Type == config.CheckTypeOpenPRs {
+				outcome, evalErr = checks.EvaluateOpenPRs(rule, currentPRTitle, openPRs)
+			} else {
+				outcome, evalErr = checks.Evaluate(rule, changes, commits)
+			}
+		}
+		if evalErr != nil {
+			p.log.Error("check evaluation failed",
+				"err", evalErr,
+				"check", rule.Name,
+				"type", rule.Type)
+			outcome = checks.Outcome{
+				State:       checks.StateError,
+				Description: "Не удалось выполнить проверку",
 			}
 		}
 		p.publishCheckStatus(ctx, evt, sha, rule, outcome)

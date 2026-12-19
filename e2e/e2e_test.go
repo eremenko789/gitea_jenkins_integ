@@ -285,6 +285,179 @@ func TestE2E_JenkinsJobTimeoutComment(t *testing.T) {
 	fx.captureFinalState(t, sc, repoTimeout, pr.Number, pr.Head.SHA)
 }
 
+// TestE2E_OpenPRsCheckSuccess проверяет успешный сценарий open_prs:
+// в репозитории нет открытого PR с названием, подходящим под title_patterns,
+// поэтому публикуется статус success; комментарий проверки не создаётся.
+func TestE2E_OpenPRsCheckSuccess(t *testing.T) {
+	fx := mustFixture(t)
+	sc := newScenario(
+		"open-prs-check-success",
+		"PR в репозитории без открытых PR с запрещённым названием: проверка open_prs публикует статус success и не оставляет комментарий в PR.",
+	)
+	t.Cleanup(func() { sc.finish(t) })
+
+	fx.closeAllOpenPRs(t, sc, repoOpenPRs)
+
+	branch := "e2e/openprs-ok-" + uniq
+	filePath := "docs/openprs-ok-" + uniq + ".md"
+	pr := fx.openPR(t, sc, repoOpenPRs, branch, filePath, "ok", "feat: add open prs baseline "+uniq, "E2E open_prs baseline "+uniq)
+	fx.closePRInCleanup(t, repoOpenPRs, pr.Number)
+
+	sc.sc.GiteaURL = fx.giteaPRURL(repoOpenPRs, pr.Number)
+	sc.sc.GiteaTitle = fmt.Sprintf("PR #%d — open_prs success", pr.Number)
+
+	jobName := fx.createOpenPRsJenkinsJob(t, sc, pr.Number, fmt.Sprintf("E2E build for pull request #%d (open_prs success)", pr.Number))
+	sc.sc.JenkinsURL = fx.jenkinsJobURL(jobName)
+	sc.sc.JenkinsTitle = fmt.Sprintf("Джоба %s — создана для PR с open_prs success", jobName)
+
+	statuses := fx.waitStatusContexts(t, sc, repoOpenPRs, pr.Head.SHA, []string{ctxOpenPRs}, waitTimeout)
+	openStatus := statusByContext(statuses, ctxOpenPRs)
+	sc.check(t, "open_prs: статус", openStatus.effectiveState() == "success",
+		"success", openStatus.effectiveState())
+	sc.check(t, "open_prs: описание", openStatus.Description == "Открытых pull request с подходящим названием нет",
+		"Открытых pull request с подходящим названием нет", openStatus.Description)
+
+	comments := fx.waitComment(t, sc, repoOpenPRs, pr.Number,
+		[]string{"Jenkins job", jobName}, waitTimeout)
+	sc.check(t, "open_prs: комментарий проверки не опубликован",
+		!commentsContainOpenPRsMarker(comments),
+		"нет комментария проверки open_prs",
+		fmt.Sprintf("найдено комментариев: %d", len(comments)))
+
+	fx.captureFinalState(t, sc, repoOpenPRs, pr.Number, pr.Head.SHA)
+}
+
+// TestE2E_OpenPRsCheckFailure проверяет провал open_prs при наличии в том же
+// репозитории открытого PR "WIP: Automerge failure to dev...": статус failure
+// с названием нарушителя, комментарий проверки не публикуется.
+func TestE2E_OpenPRsCheckFailure(t *testing.T) {
+	fx := mustFixture(t)
+	sc := newScenario(
+		"open-prs-check-failure",
+		"В репозитории открыт PR \"WIP: Automerge failure to dev ...\" и новый обычный PR: проверка open_prs публикует статус failure с номером и названием нарушителя, комментарий в PR не создаётся.",
+	)
+	t.Cleanup(func() { sc.finish(t) })
+
+	fx.closeAllOpenPRs(t, sc, repoOpenPRs)
+
+	blockerTitle := "WIP: Automerge failure to dev " + uniq
+	blockerBranch := "e2e/openprs-wip-" + uniq
+	blocker := fx.openPR(t, sc, repoOpenPRs, blockerBranch, "docs/openprs-wip-"+uniq+".md",
+		"blocker", "feat: add blocker marker "+uniq, blockerTitle)
+	fx.closePRInCleanup(t, repoOpenPRs, blocker.Number)
+	fx.createOpenPRsJenkinsJob(t, sc, blocker.Number, fmt.Sprintf("E2E build for pull request #%d (open_prs blocker)", blocker.Number))
+
+	blockerStatuses := fx.waitStatusContexts(t, sc, repoOpenPRs, blocker.Head.SHA, []string{ctxOpenPRs}, waitTimeout)
+	blockerStatus := statusByContext(blockerStatuses, ctxOpenPRs)
+	sc.check(t, "open_prs: собственный PR с запрещённым названием получает failure",
+		blockerStatus.effectiveState() == "failure",
+		"failure", blockerStatus.effectiveState())
+
+	subjectBranch := "e2e/openprs-subject-" + uniq
+	subjectTitle := "E2E open_prs subject " + uniq
+	subject := fx.openPR(t, sc, repoOpenPRs, subjectBranch, "docs/openprs-subject-"+uniq+".md",
+		"subject", "feat: add subject file "+uniq, subjectTitle)
+	fx.closePRInCleanup(t, repoOpenPRs, subject.Number)
+
+	sc.sc.GiteaURL = fx.giteaPRURL(repoOpenPRs, subject.Number)
+	sc.sc.GiteaTitle = fmt.Sprintf("PR #%d — open_prs failure из-за PR #%d", subject.Number, blocker.Number)
+
+	jobName := fx.createOpenPRsJenkinsJob(t, sc, subject.Number, fmt.Sprintf("E2E build for pull request #%d (open_prs failure)", subject.Number))
+	sc.sc.JenkinsURL = fx.jenkinsJobURL(jobName)
+	sc.sc.JenkinsTitle = fmt.Sprintf("Джоба %s — создана для PR с open_prs failure", jobName)
+
+	statuses := fx.waitStatusContexts(t, sc, repoOpenPRs, subject.Head.SHA, []string{ctxOpenPRs}, waitTimeout)
+	openStatus := statusByContext(statuses, ctxOpenPRs)
+	sc.check(t, "open_prs: статус", openStatus.effectiveState() == "failure",
+		"failure", openStatus.effectiveState())
+	sc.check(t, "open_prs: описание содержит базовый текст failure",
+		strings.Contains(openStatus.Description, "Найден открытый pull request с подходящим названием"),
+		"Найден открытый pull request с подходящим названием", openStatus.Description)
+	sc.check(t, "open_prs: описание содержит номер и название открытого PR-нарушителя",
+		strings.Contains(openStatus.Description, fmt.Sprintf("#%d:", blocker.Number)) &&
+			strings.Contains(openStatus.Description, blockerTitle),
+		fmt.Sprintf("#%d: %s", blocker.Number, blockerTitle), openStatus.Description)
+
+	comments := fx.waitComment(t, sc, repoOpenPRs, subject.Number,
+		[]string{"Jenkins job", jobName}, waitTimeout)
+	openPRCommentFound := false
+	for _, c := range comments {
+		if strings.Contains(c.Body, ctxOpenPRs) ||
+			strings.Contains(c.Body, "Найден открытый pull request с подходящим названием") ||
+			strings.Contains(c.Body, blockerTitle) {
+			openPRCommentFound = true
+			break
+		}
+	}
+	sc.check(t, "open_prs: комментарий проверки не опубликован", !openPRCommentFound,
+		"только статус коммита без комментария проверки",
+		fmt.Sprintf("найдено комментариев: %d", len(comments)))
+
+	fx.captureFinalState(t, sc, repoOpenPRs, subject.Number, subject.Head.SHA)
+}
+
+// TestE2E_OpenPRsCheckSkipped проверяет пропуск open_prs для PR с названием
+// из skip_title_patterns: при наличии открытого WIP-блокера публикуется success
+// с описанием пропуска и без комментария проверки в PR.
+func TestE2E_OpenPRsCheckSkipped(t *testing.T) {
+	fx := mustFixture(t)
+	sc := newScenario(
+		"open-prs-check-skipped",
+		"В репозитории открыт PR \"WIP: Automerge failure to dev ...\", а проверяемый PR имеет название \"[FIX_AUTOMERGE] ...\": проверка open_prs пропускает его, публикует success с описанием пропуска и не оставляет комментарий в PR.",
+	)
+	t.Cleanup(func() { sc.finish(t) })
+
+	fx.closeAllOpenPRs(t, sc, repoOpenPRs)
+
+	blockerTitle := "WIP: Automerge failure to dev " + uniq
+	blockerBranch := "e2e/openprs-skip-wip-" + uniq
+	blocker := fx.openPR(t, sc, repoOpenPRs, blockerBranch, "docs/openprs-skip-wip-"+uniq+".md",
+		"blocker", "feat: add skip blocker marker "+uniq, blockerTitle)
+	fx.closePRInCleanup(t, repoOpenPRs, blocker.Number)
+	fx.createOpenPRsJenkinsJob(t, sc, blocker.Number, fmt.Sprintf("E2E build for pull request #%d (open_prs skip blocker)", blocker.Number))
+	fx.waitStatusContexts(t, sc, repoOpenPRs, blocker.Head.SHA, []string{ctxOpenPRs}, waitTimeout)
+
+	skippedBranch := "e2e/openprs-skip-fix-" + uniq
+	skippedTitle := "[FIX_AUTOMERGE] fix automerge " + uniq
+	skipped := fx.openPR(t, sc, repoOpenPRs, skippedBranch, "docs/openprs-skip-fix-"+uniq+".md",
+		"fix", "feat: fix automerge "+uniq, skippedTitle)
+	fx.closePRInCleanup(t, repoOpenPRs, skipped.Number)
+
+	sc.sc.GiteaURL = fx.giteaPRURL(repoOpenPRs, skipped.Number)
+	sc.sc.GiteaTitle = fmt.Sprintf("PR #%d — open_prs пропущен для [FIX_AUTOMERGE]", skipped.Number)
+
+	jobName := fx.createOpenPRsJenkinsJob(t, sc, skipped.Number, fmt.Sprintf("E2E build for pull request #%d (open_prs skipped)", skipped.Number))
+	sc.sc.JenkinsURL = fx.jenkinsJobURL(jobName)
+	sc.sc.JenkinsTitle = fmt.Sprintf("Джоба %s — создана для PR с пропуском open_prs", jobName)
+
+	statuses := fx.waitStatusContexts(t, sc, repoOpenPRs, skipped.Head.SHA, []string{ctxOpenPRs}, waitTimeout)
+	openStatus := statusByContext(statuses, ctxOpenPRs)
+	sc.check(t, "open_prs: статус пропущенного PR", openStatus.effectiveState() == "success",
+		"success", openStatus.effectiveState())
+	sc.check(t, "open_prs: описание указывает на пропуск ПР",
+		strings.Contains(openStatus.Description, "ПР пропущен"),
+		"описание содержит \"ПР пропущен\"", openStatus.Description)
+
+	comments := fx.waitComment(t, sc, repoOpenPRs, skipped.Number,
+		[]string{"Jenkins job", jobName}, waitTimeout)
+	sc.check(t, "open_prs: комментарий проверки не опубликован",
+		!commentsContainOpenPRsMarker(comments),
+		"только статус коммита без комментария проверки",
+		fmt.Sprintf("найдено комментариев: %d", len(comments)))
+
+	fx.captureFinalState(t, sc, repoOpenPRs, skipped.Number, skipped.Head.SHA)
+}
+
+func commentsContainOpenPRsMarker(comments []issueComment) bool {
+	for _, c := range comments {
+		if strings.Contains(c.Body, ctxOpenPRs) ||
+			strings.Contains(c.Body, "Найден открытый pull request с подходящим названием") {
+			return true
+		}
+	}
+	return false
+}
+
 func waitPRHead(fx *fixture, repo string, index int64, oldSHA string) (string, error) {
 	var head string
 	err := waitFor(10*time.Second, "обновление head SHA pull request", func() (bool, error) {

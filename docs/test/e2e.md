@@ -47,7 +47,7 @@ make e2e
 | Файл/каталог | Назначение |
 |--------------|------------|
 | `docker-compose.yml` | Стенд: `gitea` (`gitea/gitea:1.22`), `jenkins` (кастомный образ с init-скриптом), `init` (одноразовая инициализация Gitea и конфига сервиса), `webhook-service`. |
-| `config/webhook.template.yaml` | Конфиг `webhook-service` для стенда: репозиторий `e2e/demo` с проверками `file_blacklist` и `conventional_commits` (шаблон джобы `^PR-{{ .Number }}-build$`) и репозиторий `e2e/timeout` с шаблоном `^PR-{{ .Number }}-timeout$` и `timeout: 3s`. Плейсхолдер `${GITEA_TOKEN}` заменяется при инициализации. |
+| `config/webhook.template.yaml` | Конфиг `webhook-service` для стенда: репозиторий `e2e/demo` с проверками `file_blacklist` и `conventional_commits` (шаблон джобы `^PR-{{ .Number }}-build$`), репозиторий `e2e/openprs` с проверкой `open_prs` (шаблон джобы `^openprs-PR-{{ .Number }}-build$`) и репозиторий `e2e/timeout` с шаблоном `^PR-{{ .Number }}-timeout$` и `timeout: 3s`. Плейсхолдер `${GITEA_TOKEN}` заменяется при инициализации. |
 | `init/init.sh` | Создаёт администратора Gitea `e2e`, генерирует access token со всеми scope (если токена ещё нет) и рендерит конфиг в общий volume `webhook-config`. |
 | `jenkins/Dockerfile`, `jenkins/init.groovy.d/01-security.groovy` | Образ Jenkins: отключает мастер установки, создаёт пользователя `admin/admin` и задаёт `http://localhost:8080/` как URL Jenkins. |
 | `webhook/Dockerfile` | Образ `webhook-service` на основе `debian:12` с бинарником `bin/webhook-service-linux`. |
@@ -66,6 +66,9 @@ make e2e
 | `conventional-commits-failure` | PR содержит коммит с сообщением вне Conventional Commits: `file_blacklist` — `success`, `conventional_commits` — `failure` с SHA и заголовком в описании; в PR публикуется комментарий со списком некорректных коммитов, комментарий Jenkins также остаётся. |
 | `synchronized-updates-statuses` | PR открыт с валидным коммитом (`success`/`success`), затем в ветку PR добавляется коммит с файлом `secrets/**` и невалидным сообщением: по событию `synchronized` на новом `head.sha` обе проверки становятся `failure`, появляется комментарий о нарушении Conventional Commits, комментарий Jenkins не дублируется. |
 | `jenkins-job-timeout` | PR в репозитории `e2e/timeout` без соответствующей джобы Jenkins: через `timeout: 3s` публикуется комментарий об отсутствии джобы. |
+| `open-prs-check-success` | PR в репозитории `e2e/openprs` без открытых PR с запрещённым названием: проверка `open_prs` публикует статус `success` с описанием успеха, комментарий проверки в PR не создаётся. |
+| `open-prs-check-failure` | В репозитории `e2e/openprs` открыт PR `WIP: Automerge failure to dev ...` и обычный PR: оба получают статус `failure`, описание содержит номер и название нарушителя, комментарий проверки `open_prs` в PR не публикуется. |
+| `open-prs-check-skipped` | В репозитории `e2e/openprs` открыт PR `WIP: Automerge failure to dev ...`, а проверяемый PR имеет название `[FIX_AUTOMERGE] ...`: проверка пропущена, публикуется статус `success` с описанием о пропуске ПР, комментарий проверки в PR не создаётся. |
 
 ## Переменные окружения тестов и отчёта
 

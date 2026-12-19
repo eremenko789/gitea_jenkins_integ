@@ -16,10 +16,12 @@ import (
 )
 
 const (
-	pullFilesPageSize   = 50
-	maxPullFilePages    = 200
-	pullCommitsPageSize = 50
-	maxPullCommitPages  = 200
+	pullFilesPageSize    = 50
+	maxPullFilePages     = 200
+	pullCommitsPageSize  = 50
+	maxPullCommitPages   = 200
+	pullRequestsPageSize = 50
+	maxPullRequestPages  = 200
 )
 
 // PullRequestFile — файл, изменённый в pull request.
@@ -35,6 +37,13 @@ type PullRequestCommit struct {
 	Commit struct {
 		Message string `json:"message"`
 	} `json:"commit"`
+}
+
+// PullRequestSummary — краткие сведения о pull request репозитория.
+type PullRequestSummary struct {
+	Number int64  `json:"number"`
+	Title  string `json:"title"`
+	State  string `json:"state"`
 }
 
 // CommitStatus — статус коммита, публикуемый в Gitea.
@@ -458,6 +467,10 @@ func (c *Client) ListPullRequestCommits(ctx context.Context, repoFullName string
 // optionalPullCommitsPage разбирает заголовки пагинации, если они присутствуют.
 // nil означает, что заголовков нет и нужно использовать fallback по размеру страницы.
 func optionalPullCommitsPage(header http.Header) (*pullFilesPage, error) {
+	return optionalPageInfo(header)
+}
+
+func optionalPageInfo(header http.Header) (*pullFilesPage, error) {
 	hasMoreRaw := header.Get("X-HasMore")
 	pageRaw := header.Get("X-Page")
 	pageCountRaw := header.Get("X-PageCount")
@@ -469,6 +482,101 @@ func optionalPullCommitsPage(header http.Header) (*pullFilesPage, error) {
 		return nil, err
 	}
 	return &info, nil
+}
+
+// ListOpenPullRequests возвращает открытые pull request репозитория (постранично).
+// Использует GET /repos/{owner}/{repo}/pulls?state=open; если Gitea вернул
+// заголовки пагинации X-HasMore/X-Page/X-PageCount, они определяют следующую
+// страницу, иначе следующая страница запрашивается, пока размер страницы равен limit.
+func (c *Client) ListOpenPullRequests(ctx context.Context, repoFullName string) ([]PullRequestSummary, error) {
+	owner, repo, err := splitRepoFullName(repoFullName)
+	if err != nil {
+		c.log.Error("failed to split repo full name", "err", err, "repo", repoFullName)
+		return nil, err
+	}
+
+	var all []PullRequestSummary
+	for page := 1; ; page++ {
+		if page > maxPullRequestPages {
+			return nil, fmt.Errorf("pull request list exceeded %d pages", maxPullRequestPages)
+		}
+		endpoint := fmt.Sprintf("%s/repos/%s/%s/pulls?state=open&page=%d&limit=%d",
+			c.baseURL, owner, repo, page, pullRequestsPageSize)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return nil, fmt.Errorf("create request: %w", err)
+		}
+		req.Header.Set("Authorization", fmt.Sprintf("token %s", c.token))
+
+		c.log.Info("Gitea API request",
+			"method", http.MethodGet,
+			"url", endpoint,
+			"base_url", c.baseURL,
+			"page", page)
+
+		resp, err := c.client.Do(req)
+		if err != nil {
+			c.log.Error("failed to execute Gitea request",
+				"err", err,
+				"url", endpoint,
+				"base_url", c.baseURL)
+			return nil, fmt.Errorf("list open pull requests: %w", err)
+		}
+
+		respBody, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("read open pull requests: %w", readErr)
+		}
+
+		c.log.Info("Gitea API response",
+			"url", endpoint,
+			"base_url", c.baseURL,
+			"status_code", resp.StatusCode,
+			"status", resp.Status,
+			"x_has_more", resp.Header.Get("X-HasMore"),
+			"x_page", resp.Header.Get("X-Page"),
+			"x_page_count", resp.Header.Get("X-PageCount"),
+			"response_body_length", len(respBody))
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			c.log.Error("Gitea API error",
+				"url", endpoint,
+				"status_code", resp.StatusCode,
+				"response_body", string(respBody))
+			return nil, fmt.Errorf("list open pull requests failed: status %s", resp.Status)
+		}
+
+		var batch []PullRequestSummary
+		if err := json.Unmarshal(respBody, &batch); err != nil {
+			return nil, fmt.Errorf("decode open pull requests: %w", err)
+		}
+		info, err := optionalPageInfo(resp.Header)
+		if err != nil {
+			return nil, fmt.Errorf("open pull requests pagination: %w", err)
+		}
+		if info != nil && info.page != page {
+			return nil, fmt.Errorf("open pull requests pagination: X-Page %d does not match requested page %d", info.page, page)
+		}
+		all = append(all, batch...)
+		if len(batch) == 0 {
+			break
+		}
+		if info != nil {
+			if !info.hasMore || page >= info.pageCount {
+				break
+			}
+			continue
+		}
+		if len(batch) < pullRequestsPageSize {
+			break
+		}
+	}
+
+	c.log.Info("open pull requests listed",
+		"repo", repoFullName,
+		"pull_requests", len(all))
+	return all, nil
 }
 
 // CreateCommitStatus публикует статус коммита в репозитории Gitea.

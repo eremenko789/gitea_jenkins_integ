@@ -40,6 +40,13 @@
 3. В `conventional_commits.allowed_types` перечислить разрешённые типы (пустой список — стандартные `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`). В `conventional_commits.skip_merge_commits` задать пропуск Git-коммитов `Merge ...`/`Revert ...` (по умолчанию `true`).
 4. Код менять не нужно: `Validate()` нормализует типы, процессор запросит коммиты PR, опубликует статус при `opened`, `synchronized`, `reopened` и при `failure` добавит комментарий в PR со списком невалидных коммитов. Проверка самого заголовка живёт в [internal/conventional/validate.go](../internal/conventional/validate.go).
 
+## Добавить правило проверки open_prs
+
+1. В правиле нужного репозитория в [config.example.yaml](../config.example.yaml) (и в рабочем конфиге) добавить элемент в `checks` с `type: open_prs` и `target_branches`.
+2. При необходимости указать `context`, `success_description`, `failure_description`; по умолчанию `context` — `checks/<name>`.
+3. В `open_prs.title_patterns` перечислить регулярные выражения Go для названия открытого PR в том же репозитории; совпадение хотя бы одного названия приводит к статусу `failure` с номерами и названиями нарушителей в описании. В `open_prs.skip_title_patterns` при необходимости перечислить выражения для названия текущего PR, для которых проверка пропускается со статусом `success` и описанием `skip_description` (по умолчанию указывает, что ПР пропущен). Отдельный комментарий в PR не публикуется.
+4. Код менять не нужно: `Validate()` компилирует выражения, процессор запросит открытые PR репозитория через Gitea при `opened`, `synchronized`, `reopened` (кроме пропущенных PR) и опубликует только статус коммита.
+
 ## Добавить тип проверки
 
 Структура `repositories[].checks` общая для всех типов. Новый тип не меняет привязку к репозиторию и ветке и публикацию статуса.
@@ -47,8 +54,8 @@
 1. В [internal/config/config.go](../internal/config/config.go) добавить константу `CheckType*` и структуру настроек.
 2. Добавить в `CheckRule` указатель на эту структуру с тегом `yaml:"<type>"`.
 3. В `validateChecks` принять новый `type`: проверить, что заполнен свой объект и не заполнены чужие (`rejectForeignSpecs`), проставить описания статуса по умолчанию.
-4. В [internal/checks/checks.go](../internal/checks/checks.go) добавить ветку `Evaluate`. Результат — `Outcome` со `State` `success` или `failure` и описанием. Процессор сам публикует статус коммита.
-5. Если типу нужны данные из Gitea помимо файлов PR (как `conventional_commits` — коммиты), расширить `GiteaClient` в [internal/processor/processor.go](../internal/processor/processor.go), получить данные в `runChecks` только при наличии подходящего правила и передать в `checks.Evaluate`. Ошибка получения данных публикует `error` только для правил этого типа.
+4. В [internal/checks/checks.go](../internal/checks/checks.go) добавить ветку `Evaluate` или отдельную функцию оценки типа (например, `EvaluateOpenPRs` для `open_prs`). Результат — `Outcome` со `State` `success`, `failure` или `error` и описанием. Процессор сам публикует статус коммита.
+5. Если типу нужны данные из Gitea помимо файлов PR (как `conventional_commits` — коммиты, `open_prs` — открытые PR репозитория), расширить `GiteaClient` в [internal/processor/processor.go](../internal/processor/processor.go), получить данные в `runChecks` только при наличии подходящего правила и передать в `checks.Evaluate` (или отдельную функцию оценки этого типа). Ошибка получения данных публикует `error` только для правил этого типа.
 6. Добавить пример в [config.example.yaml](../config.example.yaml), описать ключи в [configuration.md](configuration.md) и обновить тест-план в [docs/test/test-plans.md](test/test-plans.md).
 
 ## Добавить поле в шаблон комментария или job_pattern

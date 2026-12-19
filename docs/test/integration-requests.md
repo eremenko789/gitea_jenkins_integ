@@ -209,6 +209,30 @@ Authorization: token your_access_token
 
 Клиент запрашивает следующую страницу, пока заголовок `X-HasMore` равен `true` и `X-Page` меньше `X-PageCount`. Если заголовки пагинации не возвращаются, признаком следующей страницы считается полная страница размером `limit` (50). Если страниц больше 200, запрос завершается ошибкой. Для проверки `conventional_commits` используется первая строка `commit.message`; Git-коммиты `Merge ...`/`Revert ...` по умолчанию пропускаются.
 
+### Открытые PR репозитория (ListOpenPullRequests)
+
+**Запрос:**
+
+```http
+GET /repos/{owner}/{repo}/pulls?state=open&page=1&limit=50 HTTP/1.1
+Host: gitea.example.com
+Authorization: token your_access_token
+```
+
+**Пример ответа (200 OK):**
+
+```json
+[
+  {
+    "number": 7,
+    "title": "WIP: Automerge failure to dev",
+    "state": "open"
+  }
+]
+```
+
+Пагинация такая же, как у списка коммитов: заголовки `X-HasMore`/`X-Page`/`X-PageCount`, а при их отсутствии — полная страница размером `limit` (50); не более 200 страниц. Для проверки `open_prs` анализируются поля `number` и `title` открытых PR того же репозитория; совпадение названия с любым выражением из `title_patterns` приводит к статусу `failure`, включая сам проверяемый PR, если он открыт. Если название проверяемого PR подходит под `skip_title_patterns`, проверка пропускается со статусом `success` и описанием о пропуске, а список открытых PR не запрашивается.
+
 ### Статус коммита (CreateCommitStatus)
 
 **Запрос:**
@@ -222,7 +246,7 @@ Authorization: token your_access_token
 {"state":"failure","context":"checks/forbidden-files","description":"Изменены файлы из чёрного списка: go.sum"}
 ```
 
-`sha` — `pull_request.head.sha`. `state`: для `file_blacklist` — `success`, если файлы из чёрного списка не изменены, `failure`, если изменён хотя бы один; для `conventional_commits` — `success`, если все проверяемые коммиты соответствуют формату, `failure`, если есть нарушения; `error`, если список файлов или коммитов получить не удалось.
+`sha` — `pull_request.head.sha`. `state`: для `file_blacklist` — `success`, если файлы из чёрного списка не изменены, `failure`, если изменён хотя бы один; для `conventional_commits` — `success`, если все проверяемые коммиты соответствуют формату, `failure`, если есть нарушения; для `open_prs` — `success`, если PR пропущен по `skip_title_patterns` (в описании указан пропуск) или нет открытых PR с названием по `title_patterns`, `failure`, если есть; `error`, если список файлов, коммитов или открытых PR получить не удалось. `description` всегда содержит причину соответствующего статуса.
 
 **Пример ответа (201 Created):** объект статуса с теми же `state`, `context` и `description`.
 
