@@ -26,6 +26,8 @@
 | Негативный | Jenkins недоступен — ошибка в stderr, код 1, `Summary` не выводится | `TestRunCheck_JenkinsUnavailableReturnsError` |
 | Негативный | Gitea недоступен — ошибка в stderr, код 1, `Summary` не выводится | `TestRunCheck_GiteaUnavailableReturnsError` |
 | Негативный | Ошибка репозитория (нет в Gitea) — проверка остальных репозиториев продолжается, `Summary` содержит `1 errors` и `1 warnings`, код 1 | `TestRunCheck_RepositoryErrorReturnsErrorAfterSummary` |
+| Основной | `job_pattern` исполняется Go template с заглушками: `{{.Number}}`, `{{ .Title }}` дают совпадение с джобой | `TestRunCheck_JobPatternRendering` |
+| Негативный | Ошибка компиляции regex после подстановки заглушек, отсутствие совпадений и ошибка исполнения шаблона — `✗ Invalid job pattern` или `✗ No jobs match pattern`, код 1 | `TestRunCheck_JobPatternRendering`, `TestRunCheck_JobPatternExecutionError` |
 
 ---
 
@@ -57,6 +59,9 @@
 | Негативный | Репо без job_pattern — ошибка | `TestValidate_RepoMissingJobPattern` |
 | Граничный | У репо пустые poll_interval/timeout — наследуются из jenkins | `TestValidate_RepoInheritsIntervals` |
 | Граничный | Пустые шаблоны комментариев — дефолтные строки | `TestValidate_DefaultTemplates` |
+| Негативный | Синтаксическая ошибка Go template в `job_pattern` — ошибка валидации/загрузки с именем репозитория | `TestValidate_InvalidJobPatternTemplate`, `TestLoad_InvalidJobPatternTemplate` |
+| Граничный | Валидный шаблон `job_pattern` с некомпилируемым после подстановки regex — загрузка без ошибки | `TestValidate_ValidJobPatternTemplateWithDeferredRegexError` |
+| Граничный | Синтаксическая ошибка шаблона комментария — загрузка без ошибки (проверка отложена) | `TestLoad_InvalidCommentTemplateIsAllowed` |
 
 ### checks
 
@@ -225,6 +230,20 @@
 | Основной | Стандартный список типов и множество по умолчанию | `TestDefaultAllowedTypes` |
 | Граничный | Первая строка для LF/CRLF/CR/пустой строки | `TestFirstLine` |
 | Основной | Несколько невалидных сообщений | `TestValidateSubject_MultipleInvalid` |
+
+---
+
+## internal/jobpattern
+
+### Validate / Render / RenderCheck
+
+**Назначение:** общий разбор и исполнение `job_pattern` как Go template: проверка синтаксиса, рендер данными события и проверочный рендер с заглушками (`Number` → `\d+`, остальные поля → `.*`).
+
+| Тип | Тест-кейс | Тест |
+|-----|-----------|------|
+| Основной | Валидные шаблоны, пробельные варианты `{{.Number}}` / `{{ .Number }}`, поля `Title`, `Repo`, `Sender`, `Timeout` | `TestValidate_ValidTemplates`, `TestRender_WhitespaceVariants`, `TestRender_AllFields` |
+| Негативный | Синтаксическая ошибка Go template — ошибка `Validate`/`Render`/`RenderCheck` | `TestValidate_SyntaxError`, `TestRender_SyntaxError`, `TestRenderCheck_SyntaxError` |
+| Основной | `RenderCheck` подставляет `Number` как `\d+`, остальные поля как `.*` | `TestRenderCheck_Stubs` |
 
 ---
 
@@ -509,6 +528,7 @@
 | internal/config | config_test.go |
 | internal/checks | checks_test.go, conventional_test.go, open_prs_test.go, glob_test.go |
 | internal/conventional | validate_test.go |
+| internal/jobpattern | jobpattern_test.go |
 | internal/server | server_test.go |
 | internal/processor | processor_test.go, checks_test.go, conventional_checks_test.go, open_prs_checks_test.go |
 | internal/jenkins | client_test.go |

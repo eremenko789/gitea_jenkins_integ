@@ -14,6 +14,7 @@ import (
 	"github.com/example/gitea-jenkins-webhook/internal/config"
 	"github.com/example/gitea-jenkins-webhook/internal/gitea"
 	"github.com/example/gitea-jenkins-webhook/internal/jenkins"
+	"github.com/example/gitea-jenkins-webhook/internal/jobpattern"
 )
 
 // checkResult хранит результаты проверки конфигурации и подключений.
@@ -226,9 +227,15 @@ func checkRepository(ctx context.Context, repoRule config.RepositoryRule, jClien
 
 	// 7.4: Check job pattern match
 	if len(jobs) > 0 {
-		pattern, err := compileJobPattern(repoRule.JobPattern)
+		rendered, err := jobpattern.RenderCheck(repoRule.JobPattern)
 		if err != nil {
 			fmt.Fprintf(stdout, "  ✗ Invalid job pattern \"%s\": %v\n", repoRule.JobPattern, err)
+			result.errors++
+			return
+		}
+		pattern, err := regexp.Compile(rendered)
+		if err != nil {
+			fmt.Fprintf(stdout, "  ✗ Invalid job pattern \"%s\": invalid regex pattern: %v\n", repoRule.JobPattern, err)
 			result.errors++
 			return
 		}
@@ -270,19 +277,4 @@ func getJobRootDisplay(jobRoot string) string {
 		return "root"
 	}
 	return jobRoot
-}
-
-// compileJobPattern компилирует шаблон имени задачи в регулярное выражение.
-// Заменяет плейсхолдер {{ .Number }} на \d+ перед компиляцией.
-func compileJobPattern(pattern string) (*regexp.Regexp, error) {
-	// Replace {{ .Number }} with \d+
-	replaced := strings.ReplaceAll(pattern, "{{ .Number }}", `\d+`)
-	// Escape special regex characters that might be in the pattern
-	// But we need to be careful - the pattern might already contain regex syntax
-	// So we'll just compile it as-is after replacing {{ .Number }}
-	compiled, err := regexp.Compile(replaced)
-	if err != nil {
-		return nil, fmt.Errorf("invalid regex pattern: %w", err)
-	}
-	return compiled, nil
 }

@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/example/gitea-jenkins-webhook/internal/conventional"
+	"github.com/example/gitea-jenkins-webhook/internal/jobpattern"
 )
 
 const (
@@ -206,6 +207,9 @@ func (c *Config) Validate() error {
 		seenRepoNames[c.Repositories[idx].Name] = struct{}{}
 		if c.Repositories[idx].JobPattern == "" {
 			return fmt.Errorf("repository %s must define a job pattern", c.Repositories[idx].Name)
+		}
+		if err := jobpattern.Validate(c.Repositories[idx].JobPattern); err != nil {
+			return fmt.Errorf("repository %s: invalid job_pattern template: %w", c.Repositories[idx].Name, err)
 		}
 		if c.Repositories[idx].PollInterval <= 0 {
 			c.Repositories[idx].PollInterval = c.Jenkins.PollInterval

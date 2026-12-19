@@ -298,6 +298,85 @@ repositories:
 	}
 }
 
+func TestValidate_InvalidJobPatternTemplate(t *testing.T) {
+	cfg := &config.Config{
+		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
+		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
+		Repositories: []config.RepositoryRule{
+			{Name: "org/repo", JobPattern: `^build-{{ .Number `},
+		},
+	}
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected error for invalid job_pattern template")
+	}
+	if !strings.Contains(err.Error(), "org/repo") {
+		t.Fatalf("error should mention repository name, got %v", err)
+	}
+}
+
+func TestLoad_InvalidJobPatternTemplate(t *testing.T) {
+	cfgContent := `
+jenkins:
+  base_url: "https://jenkins.example.com"
+gitea:
+  base_url: "https://gitea.example.com"
+  token: "secret"
+repositories:
+  - name: "org/repo"
+    job_pattern: "^build-{{ .Number "
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(cfgContent), 0o600); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+	cfg, err := config.Load(path)
+	if err == nil {
+		t.Fatal("expected error for invalid job_pattern template")
+	}
+	if cfg != nil {
+		t.Fatalf("expected nil config on invalid job_pattern template, got %+v", cfg)
+	}
+	if !strings.Contains(err.Error(), "org/repo") {
+		t.Fatalf("error should mention repository name, got %v", err)
+	}
+}
+
+func TestValidate_ValidJobPatternTemplateWithDeferredRegexError(t *testing.T) {
+	cfg := &config.Config{
+		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
+		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
+		Repositories: []config.RepositoryRule{
+			{Name: "org/repo", JobPattern: `^{{ .Number }}[`},
+		},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid template must pass validation even if rendered regex is invalid: %v", err)
+	}
+}
+
+func TestLoad_InvalidCommentTemplateIsAllowed(t *testing.T) {
+	cfgContent := `
+jenkins:
+  base_url: "https://jenkins.example.com"
+gitea:
+  base_url: "https://gitea.example.com"
+  token: "secret"
+repositories:
+  - name: "org/repo"
+    job_pattern: "^build-{{ .Number }}$"
+    success_comment_template: "{{ .Number "
+    failure_comment_template: "{{ .Number "
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(cfgContent), 0o600); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+	if _, err := config.Load(path); err != nil {
+		t.Fatalf("comment template syntax must be deferred: %v", err)
+	}
+}
+
 func TestValidate_RepoMissingJobPattern(t *testing.T) {
 	cfg := &config.Config{
 		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
