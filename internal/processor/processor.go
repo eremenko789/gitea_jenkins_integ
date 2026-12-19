@@ -162,7 +162,9 @@ func (p *Processor) processEvent(ctx context.Context, evt webhook.PullRequestEve
 		return
 	}
 
-	p.runChecks(ctx, evt, rule)
+	prNumber := p.effectivePullRequestNumber(evt)
+
+	p.runChecks(ctx, evt, rule, prNumber)
 
 	p.log.Debug("repository rule found",
 		"repo", evt.Repository.FullName,
@@ -180,11 +182,11 @@ func (p *Processor) processEvent(ctx context.Context, evt webhook.PullRequestEve
 	ctx = context.WithValue(ctx, "repository", evt.Repository.FullName)
 	p.log.Info("processing pull request",
 		"repo", evt.Repository.FullName,
-		"pr", evt.PullRequest.Number,
+		"pr", prNumber,
 		"title", evt.PullRequest.Title)
 
 	data := map[string]any{
-		"Number":  evt.PullRequest.Number,
+		"Number":  prNumber,
 		"Title":   evt.PullRequest.Title,
 		"Repo":    evt.Repository.FullName,
 		"Sender":  evt.Sender.Login,
@@ -264,22 +266,22 @@ func (p *Processor) processEvent(ctx context.Context, evt webhook.PullRequestEve
 		"comment_body", body,
 		"body_length", len(body))
 
-	if err := p.gc.PostComment(ctx, evt.Repository.FullName, evt.PullRequest.Number, body); err != nil {
+	if err := p.gc.PostComment(ctx, evt.Repository.FullName, prNumber, body); err != nil {
 		p.log.Error("failed to post comment to gitea",
 			"err", err,
 			"repo", evt.Repository.FullName,
-			"pr_number", evt.PullRequest.Number)
+			"pr_number", prNumber)
 	} else {
 		p.log.Info("comment posted to Gitea",
 			"repo", evt.Repository.FullName,
-			"pr", evt.PullRequest.Number,
+			"pr", prNumber,
 			"comment_length", len(body))
 	}
 }
 
 // runChecks выполняет проверки репозитория, привязанные к целевой ветке pull request,
 // и публикует результат статусом коммита head.
-func (p *Processor) runChecks(ctx context.Context, evt webhook.PullRequestEvent, rule config.RepositoryRule) {
+func (p *Processor) runChecks(ctx context.Context, evt webhook.PullRequestEvent, rule config.RepositoryRule, prNumber int64) {
 	if len(rule.Checks) == 0 {
 		return
 	}
@@ -293,7 +295,7 @@ func (p *Processor) runChecks(ctx context.Context, evt webhook.PullRequestEvent,
 	if len(applicable) == 0 {
 		p.log.Info("no checks match target branch",
 			"repo", evt.Repository.FullName,
-			"pr", evt.PullRequest.Number,
+			"pr", prNumber,
 			"base", base)
 		return
 	}
@@ -302,7 +304,7 @@ func (p *Processor) runChecks(ctx context.Context, evt webhook.PullRequestEvent,
 	if sha == "" {
 		p.log.Error("pull request head sha is empty, cannot set commit status",
 			"repo", evt.Repository.FullName,
-			"pr", evt.PullRequest.Number)
+			"pr", prNumber)
 		return
 	}
 
@@ -330,7 +332,6 @@ func (p *Processor) runChecks(ctx context.Context, evt webhook.PullRequestEvent,
 		commitsErr error
 		openPRs    []checks.OpenPR
 		openPRsErr error
-		prNumber   = pullRequestNumber(evt)
 	)
 
 	if needFiles {
@@ -340,7 +341,7 @@ func (p *Processor) runChecks(ctx context.Context, evt webhook.PullRequestEvent,
 			p.log.Error("failed to list pull request files",
 				"err", err,
 				"repo", evt.Repository.FullName,
-				"pr", evt.PullRequest.Number)
+				"pr", prNumber)
 		} else {
 			changes = make([]checks.FileChange, len(files))
 			for i, file := range files {
@@ -359,7 +360,7 @@ func (p *Processor) runChecks(ctx context.Context, evt webhook.PullRequestEvent,
 			p.log.Error("failed to list pull request commits",
 				"err", err,
 				"repo", evt.Repository.FullName,
-				"pr", evt.PullRequest.Number)
+				"pr", prNumber)
 		} else {
 			commits = make([]checks.Commit, len(pullCommits))
 			for i, commit := range pullCommits {
@@ -378,7 +379,7 @@ func (p *Processor) runChecks(ctx context.Context, evt webhook.PullRequestEvent,
 			p.log.Error("failed to list open pull requests",
 				"err", err,
 				"repo", evt.Repository.FullName,
-				"pr", evt.PullRequest.Number)
+				"pr", prNumber)
 		} else {
 			openPRs = make([]checks.OpenPR, len(pullRequests))
 			for i, pr := range pullRequests {
@@ -431,7 +432,7 @@ func (p *Processor) runChecks(ctx context.Context, evt webhook.PullRequestEvent,
 				Description: "Не удалось выполнить проверку",
 			}
 		}
-		p.publishCheckStatus(ctx, evt, sha, rule, outcome)
+		p.publishCheckStatus(ctx, evt, prNumber, sha, rule, outcome)
 		if rule.Type == config.CheckTypeConventionalCommits && outcome.State == checks.StateFailure {
 			p.postConventionalFailureComment(ctx, evt, prNumber, rule, outcome)
 		}
@@ -444,13 +445,13 @@ func (p *Processor) postConventionalFailureComment(ctx context.Context, evt webh
 		p.log.Error("failed to post conventional commits failure comment",
 			"err", err,
 			"repo", evt.Repository.FullName,
-			"pr", evt.PullRequest.Number,
+			"pr", prNumber,
 			"check", rule.Name)
 		return
 	}
 	p.log.Info("conventional commits failure comment posted",
 		"repo", evt.Repository.FullName,
-		"pr", evt.PullRequest.Number,
+		"pr", prNumber,
 		"check", rule.Name,
 		"comment_length", len(body))
 }
@@ -465,7 +466,7 @@ func formatConventionalFailureComment(rule config.CheckRule, outcome checks.Outc
 	return strings.TrimSpace(b.String())
 }
 
-func (p *Processor) publishCheckStatus(ctx context.Context, evt webhook.PullRequestEvent, sha string, rule config.CheckRule, outcome checks.Outcome) {
+func (p *Processor) publishCheckStatus(ctx context.Context, evt webhook.PullRequestEvent, prNumber int64, sha string, rule config.CheckRule, outcome checks.Outcome) {
 	status := gitea.CommitStatus{
 		State:       outcome.State,
 		Context:     rule.Context,
@@ -475,7 +476,7 @@ func (p *Processor) publishCheckStatus(ctx context.Context, evt webhook.PullRequ
 		p.log.Error("failed to post commit status",
 			"err", err,
 			"repo", evt.Repository.FullName,
-			"pr", evt.PullRequest.Number,
+			"pr", prNumber,
 			"sha", sha,
 			"check", rule.Name,
 			"context", rule.Context,
@@ -484,15 +485,21 @@ func (p *Processor) publishCheckStatus(ctx context.Context, evt webhook.PullRequ
 	}
 	p.log.Info("commit status posted",
 		"repo", evt.Repository.FullName,
-		"pr", evt.PullRequest.Number,
+		"pr", prNumber,
 		"sha", sha,
 		"check", rule.Name,
 		"context", rule.Context,
 		"state", outcome.State)
 }
 
-func pullRequestNumber(evt webhook.PullRequestEvent) int64 {
+func (p *Processor) effectivePullRequestNumber(evt webhook.PullRequestEvent) int64 {
 	if evt.PullRequest.Number != 0 {
+		if evt.Number != 0 && evt.Number != evt.PullRequest.Number {
+			p.log.Warn("pull request number mismatch",
+				"repo", evt.Repository.FullName,
+				"pull_request_number", evt.PullRequest.Number,
+				"number", evt.Number)
+		}
 		return evt.PullRequest.Number
 	}
 	return evt.Number

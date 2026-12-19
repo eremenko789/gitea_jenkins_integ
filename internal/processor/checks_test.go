@@ -31,35 +31,41 @@ type recordingGitea struct {
 	openPRsErr  error
 	statusErr   error
 	commentErr  error
-	comments    []string
-	statuses    []recordedStatus
-	listCalls   int
-	commitCalls int
-	openPRCalls int
-	wg          sync.WaitGroup
+	comments       []string
+	commentIndices []int64
+	statuses       []recordedStatus
+	fileIndices    []int64
+	commitIndices  []int64
+	listCalls      int
+	commitCalls    int
+	openPRCalls    int
+	wg             sync.WaitGroup
 }
 
-func (r *recordingGitea) PostComment(_ context.Context, _ string, _ int64, body string) error {
+func (r *recordingGitea) PostComment(_ context.Context, _ string, issueIndex int64, body string) error {
 	r.mu.Lock()
 	r.comments = append(r.comments, body)
+	r.commentIndices = append(r.commentIndices, issueIndex)
 	err := r.commentErr
 	r.mu.Unlock()
 	r.wg.Done()
 	return err
 }
 
-func (r *recordingGitea) ListPullRequestFiles(_ context.Context, _ string, _ int64) ([]gitea.PullRequestFile, error) {
+func (r *recordingGitea) ListPullRequestFiles(_ context.Context, _ string, index int64) ([]gitea.PullRequestFile, error) {
 	r.mu.Lock()
 	r.listCalls++
+	r.fileIndices = append(r.fileIndices, index)
 	files := append([]gitea.PullRequestFile(nil), r.files...)
 	err := r.listErr
 	r.mu.Unlock()
 	return files, err
 }
 
-func (r *recordingGitea) ListPullRequestCommits(_ context.Context, _ string, _ int64) ([]gitea.PullRequestCommit, error) {
+func (r *recordingGitea) ListPullRequestCommits(_ context.Context, _ string, index int64) ([]gitea.PullRequestCommit, error) {
 	r.mu.Lock()
 	r.commitCalls++
+	r.commitIndices = append(r.commitIndices, index)
 	commits := append([]gitea.PullRequestCommit(nil), r.commits...)
 	err := r.commitsErr
 	r.mu.Unlock()
