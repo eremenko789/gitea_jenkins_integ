@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -42,7 +43,7 @@ func TestWaitForJob(t *testing.T) {
 
 	ctx := context.Background()
 	re := regexp.MustCompile(`job-123`)
-	job, err := client.WaitForJob(ctx, re, "", 2*time.Second, 100*time.Millisecond)
+	job, err := client.WaitForJob(ctx, re, "", 2*time.Second, 100*time.Millisecond, 0)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -62,7 +63,7 @@ func TestWaitForJobTimeout(t *testing.T) {
 	client := jenkins.NewClient(ts.URL, "", "", &http.Client{Timeout: time.Second}, nil)
 	ctx := context.Background()
 	re := regexp.MustCompile(`job`)
-	_, err := client.WaitForJob(ctx, re, "", 300*time.Millisecond, 100*time.Millisecond)
+	_, err := client.WaitForJob(ctx, re, "", 300*time.Millisecond, 100*time.Millisecond, 0)
 	if err == nil {
 		t.Fatalf("expected timeout error")
 	}
@@ -81,7 +82,7 @@ func TestWaitForJob_NoMatch(t *testing.T) {
 	client := jenkins.NewClient(ts.URL, "", "", &http.Client{Timeout: time.Second}, nil)
 	ctx := context.Background()
 	re := regexp.MustCompile(`target-job`)
-	_, err := client.WaitForJob(ctx, re, "", 400*time.Millisecond, 100*time.Millisecond)
+	_, err := client.WaitForJob(ctx, re, "", 400*time.Millisecond, 100*time.Millisecond, 0)
 	if err == nil {
 		t.Fatalf("expected timeout when no job matches")
 	}
@@ -104,7 +105,7 @@ func TestWaitForJobWithJobRoot(t *testing.T) {
 
 	ctx := context.Background()
 	re := regexp.MustCompile(`test-job`)
-	job, err := client.WaitForJob(ctx, re, "test_webhook/test_webhooks", 2*time.Second, 100*time.Millisecond)
+	job, err := client.WaitForJob(ctx, re, "test_webhook/test_webhooks", 2*time.Second, 100*time.Millisecond, 0)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -396,11 +397,128 @@ func TestWaitForJob_MatchFullName(t *testing.T) {
 	client := jenkins.NewClient(ts.URL, "", "", &http.Client{Timeout: time.Second}, nil)
 	ctx := context.Background()
 	re := regexp.MustCompile(`build-42`)
-	job, err := client.WaitForJob(ctx, re, "", 2*time.Second, 50*time.Millisecond)
+	job, err := client.WaitForJob(ctx, re, "", 2*time.Second, 50*time.Millisecond, 0)
 	if err != nil {
 		t.Fatalf("WaitForJob: %v", err)
 	}
 	if job == nil || job.FullName != "folder/build-42" {
 		t.Fatalf("unexpected job: %#v", job)
+	}
+}
+
+func TestWaitForJob_InitialDelay(t *testing.T) {
+	var mu sync.Mutex
+	var requests []time.Time
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, time.Now())
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jobs": []jenkins.Job{{Name: "job-1", URL: "http://j/job-1"}},
+		})
+	}))
+	defer ts.Close()
+
+	client := jenkins.NewClient(ts.URL, "", "", &http.Client{Timeout: time.Second}, nil)
+	delay := 200 * time.Millisecond
+	start := time.Now()
+	job, err := client.WaitForJob(context.Background(), regexp.MustCompile(`job-1`), "", 2*time.Second, 50*time.Millisecond, delay)
+	if err != nil {
+		t.Fatalf("WaitForJob: %v", err)
+	}
+	if job == nil || job.Name != "job-1" {
+		t.Fatalf("unexpected job: %#v", job)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 1 {
+		t.Fatalf("expected exactly one request, got %d", len(requests))
+	}
+	elapsed := requests[0].Sub(start)
+	if elapsed < delay-25*time.Millisecond {
+		t.Fatalf("first request happened after %s, want no earlier than %s", elapsed, delay)
+	}
+	if elapsed > delay+500*time.Millisecond {
+		t.Fatalf("first request happened too late: %s", elapsed)
+	}
+}
+
+func TestWaitForJob_ZeroInitialDelayImmediate(t *testing.T) {
+	requested := make(chan time.Time, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case requested <- time.Now():
+		default:
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jobs": []jenkins.Job{{Name: "job-1", URL: "http://j/job-1"}},
+		})
+	}))
+	defer ts.Close()
+
+	client := jenkins.NewClient(ts.URL, "", "", &http.Client{Timeout: time.Second}, nil)
+	start := time.Now()
+	job, err := client.WaitForJob(context.Background(), regexp.MustCompile(`job-1`), "", 2*time.Second, time.Second, 0)
+	if err != nil {
+		t.Fatalf("WaitForJob: %v", err)
+	}
+	if job == nil {
+		t.Fatal("expected job")
+	}
+	first := <-requested
+	if elapsed := first.Sub(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("first request with zero initial delay took %s, want immediate", elapsed)
+	}
+}
+
+func TestWaitForJob_CancelDuringInitialDelay(t *testing.T) {
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []jenkins.Job{}})
+	}))
+	defer ts.Close()
+
+	client := jenkins.NewClient(ts.URL, "", "", &http.Client{Timeout: time.Second}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	_, err := client.WaitForJob(ctx, regexp.MustCompile(`job`), "", 2*time.Second, 50*time.Millisecond, 2*time.Second)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("cancel did not interrupt initial delay, elapsed %s", elapsed)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("expected no Jenkins requests during initial delay, got %d", n)
+	}
+}
+
+func TestWaitForJob_TimeoutStartsAfterInitialDelay(t *testing.T) {
+	var requests atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []jenkins.Job{}})
+	}))
+	defer ts.Close()
+
+	client := jenkins.NewClient(ts.URL, "", "", &http.Client{Timeout: time.Second}, nil)
+	delay := 200 * time.Millisecond
+	timeout := 100 * time.Millisecond
+	start := time.Now()
+	_, err := client.WaitForJob(context.Background(), regexp.MustCompile(`job`), "", timeout, 40*time.Millisecond, delay)
+	if err == nil {
+		t.Fatal("expected timeout error")
+	}
+	elapsed := time.Since(start)
+	if elapsed < delay+timeout-30*time.Millisecond {
+		t.Fatalf("timeout counted before initial delay: elapsed %s, want >= %s", elapsed, delay+timeout)
+	}
+	if requests.Load() == 0 {
+		t.Fatal("expected at least one Jenkins request after initial delay")
 	}
 }

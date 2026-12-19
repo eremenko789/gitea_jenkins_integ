@@ -2,8 +2,11 @@
 package config
 
 import (
+	"bytes"
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -28,8 +31,35 @@ const (
 	// DefaultOpenPRsSkipDescription — текст статуса open_prs, когда PR пропущен по skip_title_patterns.
 	DefaultOpenPRsSkipDescription = "ПР пропущен: название соответствует skip_title_patterns"
 
+	// TriggerTypeJenkinsJobLink — триггер поиска джобы Jenkins и публикации комментария.
+	TriggerTypeJenkinsJobLink = "jenkins_job_link"
+
+	// DefaultInitialDelay — ожидание перед первым опросом Jenkins по умолчанию.
+	DefaultInitialDelay = 10 * time.Second
+
 	maxCommitStatusContextLen = 255
 )
+
+// allowedTriggerEvents — фиксированный набор допустимых действий pull request Gitea,
+// которые могут быть указаны в events триггера.
+var allowedTriggerEvents = map[string]struct{}{
+	"opened":                 {},
+	"reopened":               {},
+	"synchronized":           {},
+	"closed":                 {},
+	"edited":                 {},
+	"labeled":                {},
+	"unlabeled":              {},
+	"assigned":               {},
+	"unassigned":             {},
+	"review_requested":       {},
+	"review_request_removed": {},
+	"milestoned":             {},
+	"demilestoned":           {},
+	"approved":               {},
+	"rejected":               {},
+	"updated":                {},
+}
 
 // ServerConfig содержит настройки HTTP-сервера.
 type ServerConfig struct {
@@ -57,15 +87,71 @@ type GiteaConfig struct {
 }
 
 // RepositoryRule определяет правила обработки событий для конкретного репозитория.
+// Настройки Jenkins задаются только в триггере типа jenkins_job_link.
 type RepositoryRule struct {
-	Name                   string        `yaml:"name"`
-	JobRoot                string        `yaml:"job_root"`
-	JobPattern             string        `yaml:"job_pattern"`
-	PollInterval           time.Duration `yaml:"poll_interval"`
-	Timeout                time.Duration `yaml:"timeout"`
-	SuccessCommentTemplate string        `yaml:"success_comment_template"`
-	FailureCommentTemplate string        `yaml:"failure_comment_template"`
-	Checks                 []CheckRule   `yaml:"checks,omitempty"`
+	Name     string        `yaml:"name"`
+	Checks   []CheckRule   `yaml:"checks,omitempty"`
+	Triggers []TriggerRule `yaml:"triggers,omitempty"`
+}
+
+// TriggerRule — правило триггера репозитория.
+// Общие поля описывают, на какие события pull request и целевые ветки запускается триггер.
+// Настройки конкретного типа лежат во вложенном объекте, ключ которого совпадает со значением Type.
+type TriggerRule struct {
+	Name           string   `yaml:"name"`
+	Type           string   `yaml:"type"`
+	Events         []string `yaml:"events"`
+	TargetBranches []string `yaml:"target_branches"`
+
+	JenkinsJobLink *JenkinsJobLinkTrigger `yaml:"jenkins_job_link,omitempty"`
+
+	targetBranches []*regexp.Regexp    `yaml:"-"`
+	events         map[string]struct{} `yaml:"-"`
+}
+
+// JenkinsJobLinkTrigger задаёт настройки триггера типа jenkins_job_link.
+type JenkinsJobLinkTrigger struct {
+	JobRoot                string         `yaml:"job_root"`
+	JobPattern             string         `yaml:"job_pattern"`
+	InitialDelay           *time.Duration `yaml:"initial_delay,omitempty"`
+	PollInterval           time.Duration  `yaml:"poll_interval"`
+	Timeout                time.Duration  `yaml:"timeout"`
+	SuccessCommentTemplate string         `yaml:"success_comment_template"`
+	FailureCommentTemplate string         `yaml:"failure_comment_template"`
+}
+
+// EffectiveInitialDelay возвращает ожидание перед первым опросом Jenkins:
+// при отсутствии initial_delay — DefaultInitialDelay, при явном значении — его.
+func (t *JenkinsJobLinkTrigger) EffectiveInitialDelay() time.Duration {
+	if t == nil || t.InitialDelay == nil {
+		return DefaultInitialDelay
+	}
+	return *t.InitialDelay
+}
+
+// MatchesAction сообщает, входит ли действие pull request в events триггера.
+func (r TriggerRule) MatchesAction(action string) bool {
+	if r.events != nil {
+		_, ok := r.events[action]
+		return ok
+	}
+	for _, event := range r.Events {
+		if event == action {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchesTargetBranch сообщает, подходит ли триггер к целевой ветке pull request.
+// Сравнение выполняется скомпилированными выражениями из target_branches.
+func (r TriggerRule) MatchesTargetBranch(branch string) bool {
+	for _, re := range r.targetBranches {
+		if re.MatchString(branch) {
+			return true
+		}
+	}
+	return false
 }
 
 // FileBlacklistCheck задаёт чёрный список путей для проверки типа file_blacklist.
@@ -151,7 +237,9 @@ func Load(path string) (*Config, error) {
 	}
 
 	var cfg Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("unmarshal config: %w", err)
 	}
 
@@ -205,30 +293,129 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("duplicate repository name %q", c.Repositories[idx].Name)
 		}
 		seenRepoNames[c.Repositories[idx].Name] = struct{}{}
-		if c.Repositories[idx].JobPattern == "" {
-			return fmt.Errorf("repository %s must define a job pattern", c.Repositories[idx].Name)
-		}
-		if err := jobpattern.Validate(c.Repositories[idx].JobPattern); err != nil {
-			return fmt.Errorf("repository %s: invalid job_pattern template: %w", c.Repositories[idx].Name, err)
-		}
-		if c.Repositories[idx].PollInterval <= 0 {
-			c.Repositories[idx].PollInterval = c.Jenkins.PollInterval
-		}
-		if c.Repositories[idx].Timeout <= 0 {
-			c.Repositories[idx].Timeout = c.Jenkins.Timeout
-		}
-		if c.Repositories[idx].SuccessCommentTemplate == "" {
-			c.Repositories[idx].SuccessCommentTemplate = "✅ Jenkins job {{ .JobName }} detected: {{ .JobURL }}"
-		}
-		if c.Repositories[idx].FailureCommentTemplate == "" {
-			c.Repositories[idx].FailureCommentTemplate = "⚠️ Jenkins job not detected for PR {{ .Number }} within timeout ({{ .Timeout }})."
-		}
 	}
 
 	if err := c.validateChecks(); err != nil {
 		return err
 	}
+	if err := c.validateTriggers(); err != nil {
+		return err
+	}
 
+	return nil
+}
+
+// validateTriggers проверяет триггеры каждого репозитория, компилирует выражения
+// целевых веток и подставляет значения по умолчанию.
+func (c *Config) validateTriggers() error {
+	for repoIdx := range c.Repositories {
+		repo := &c.Repositories[repoIdx]
+		if err := validateRepositoryTriggers(repo.Name, repo.Triggers, c.Jenkins); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateRepositoryTriggers проверяет список триггеров одного репозитория.
+func validateRepositoryTriggers(repoName string, rules []TriggerRule, jenkinsCfg JenkinsConfig) error {
+	seenName := make(map[string]struct{}, len(rules))
+
+	for idx := range rules {
+		tr := &rules[idx]
+		if tr.Name == "" {
+			return fmt.Errorf("repository %s: trigger at index %d missing name", repoName, idx)
+		}
+		if _, ok := seenName[tr.Name]; ok {
+			return fmt.Errorf("repository %s: duplicate trigger name %q", repoName, tr.Name)
+		}
+		seenName[tr.Name] = struct{}{}
+
+		if tr.Type == "" {
+			return fmt.Errorf("repository %s: trigger %q missing type", repoName, tr.Name)
+		}
+		if len(tr.Events) == 0 {
+			return fmt.Errorf("repository %s: trigger %q must define events", repoName, tr.Name)
+		}
+		tr.events = make(map[string]struct{}, len(tr.Events))
+		for eventIdx, event := range tr.Events {
+			if event == "" {
+				return fmt.Errorf("repository %s: trigger %q: events[%d] must not be empty", repoName, tr.Name, eventIdx)
+			}
+			if _, ok := allowedTriggerEvents[event]; !ok {
+				return fmt.Errorf("repository %s: trigger %q: events[%d] %q is not supported", repoName, tr.Name, eventIdx, event)
+			}
+			if _, ok := tr.events[event]; ok {
+				return fmt.Errorf("repository %s: trigger %q: duplicate event %q", repoName, tr.Name, event)
+			}
+			tr.events[event] = struct{}{}
+		}
+
+		if len(tr.TargetBranches) == 0 {
+			return fmt.Errorf("repository %s: trigger %q must define target_branches", repoName, tr.Name)
+		}
+		tr.targetBranches = make([]*regexp.Regexp, 0, len(tr.TargetBranches))
+		for patternIdx, pattern := range tr.TargetBranches {
+			re, err := regexp.Compile(pattern)
+			if err != nil {
+				return fmt.Errorf("repository %s: trigger %q: target_branches[%d] %q: %w", repoName, tr.Name, patternIdx, pattern, err)
+			}
+			tr.targetBranches = append(tr.targetBranches, re)
+		}
+
+		if err := tr.rejectForeignSpecs(); err != nil {
+			return fmt.Errorf("repository %s: %w", repoName, err)
+		}
+
+		switch tr.Type {
+		case TriggerTypeJenkinsJobLink:
+			if err := validateJenkinsJobLink(repoName, tr, jenkinsCfg); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("repository %s: trigger %q: unknown type %q", repoName, tr.Name, tr.Type)
+		}
+	}
+
+	return nil
+}
+
+// rejectForeignSpecs возвращает ошибку, если у триггера заполнены настройки чужого типа.
+func (tr *TriggerRule) rejectForeignSpecs() error {
+	if tr.Type != TriggerTypeJenkinsJobLink && tr.JenkinsJobLink != nil {
+		return fmt.Errorf("trigger %q: jenkins_job_link settings do not belong to type %q", tr.Name, tr.Type)
+	}
+	return nil
+}
+
+// validateJenkinsJobLink проверяет настройки триггера jenkins_job_link
+// и подставляет значения по умолчанию.
+func validateJenkinsJobLink(repoName string, tr *TriggerRule, jenkinsCfg JenkinsConfig) error {
+	if tr.JenkinsJobLink == nil {
+		return fmt.Errorf("repository %s: trigger %q: jenkins_job_link settings are required", repoName, tr.Name)
+	}
+	spec := tr.JenkinsJobLink
+	if spec.JobPattern == "" {
+		return fmt.Errorf("repository %s: trigger %q: jenkins_job_link.job_pattern must not be empty", repoName, tr.Name)
+	}
+	if err := jobpattern.Validate(spec.JobPattern); err != nil {
+		return fmt.Errorf("repository %s: trigger %q: invalid job_pattern template: %w", repoName, tr.Name, err)
+	}
+	if spec.InitialDelay != nil && *spec.InitialDelay < 0 {
+		return fmt.Errorf("repository %s: trigger %q: jenkins_job_link.initial_delay must not be negative", repoName, tr.Name)
+	}
+	if spec.PollInterval <= 0 {
+		spec.PollInterval = jenkinsCfg.PollInterval
+	}
+	if spec.Timeout <= 0 {
+		spec.Timeout = jenkinsCfg.Timeout
+	}
+	if spec.SuccessCommentTemplate == "" {
+		spec.SuccessCommentTemplate = "✅ Jenkins job {{ .JobName }} detected: {{ .JobURL }}"
+	}
+	if spec.FailureCommentTemplate == "" {
+		spec.FailureCommentTemplate = "⚠️ Jenkins job not detected for PR {{ .Number }} within timeout ({{ .Timeout }})."
+	}
 	return nil
 }
 

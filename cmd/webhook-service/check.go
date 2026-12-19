@@ -165,10 +165,9 @@ func validateServerConfig(cfg *config.Config) error {
 }
 
 // checkRepository выполняет проверку настроек репозитория:
-// - существование репозитория в Gitea
-// - существование корневой директории задач в Jenkins (если указана)
-// - наличие задач в корневой директории
-// - соответствие задач указанному шаблону
+//   - существование репозитория в Gitea
+//   - для каждого триггера jenkins_job_link в порядке объявления: существование
+//     корневой директории задач, наличие задач и соответствие задач шаблону job_pattern
 func checkRepository(ctx context.Context, repoRule config.RepositoryRule, jClient *jenkins.Client, gClient *gitea.Client, result *checkResult, stdout io.Writer) {
 	// 7.1: Check repository exists in Gitea
 	owner, repo, err := splitRepoName(repoRule.Name)
@@ -192,50 +191,66 @@ func checkRepository(ctx context.Context, repoRule config.RepositoryRule, jClien
 	fmt.Fprintf(stdout, "  ✓ Repository %s exists in Gitea\n", repoRule.Name)
 	result.passed++
 
+	for _, trigger := range repoRule.Triggers {
+		if trigger.Type != config.TriggerTypeJenkinsJobLink {
+			continue
+		}
+		checkJenkinsJobLinkTrigger(ctx, trigger, jClient, result, stdout)
+	}
+}
+
+// checkJenkinsJobLinkTrigger проверяет настройки Jenkins одного триггера jenkins_job_link.
+// Ошибка увеличивает счётчик ошибок и завершает проверку только текущего триггера.
+func checkJenkinsJobLinkTrigger(ctx context.Context, trigger config.TriggerRule, jClient *jenkins.Client, result *checkResult, stdout io.Writer) {
+	spec := trigger.JenkinsJobLink
+	if spec == nil {
+		return
+	}
+
 	// 7.2: Check job_root in Jenkins (if specified)
-	if repoRule.JobRoot != "" {
-		if err := jClient.CheckJobRootExists(ctx, repoRule.JobRoot); err != nil {
+	if spec.JobRoot != "" {
+		if err := jClient.CheckJobRootExists(ctx, spec.JobRoot); err != nil {
 			if strings.Contains(err.Error(), "not found") {
-				fmt.Fprintf(stdout, "  ✗ Job root \"%s\" does not exist in Jenkins\n", repoRule.JobRoot)
+				fmt.Fprintf(stdout, "  ✗ Job root \"%s\" does not exist in Jenkins\n", spec.JobRoot)
 			} else if strings.Contains(err.Error(), "access denied") {
-				fmt.Fprintf(stdout, "  ✗ No access to job root \"%s\" in Jenkins\n", repoRule.JobRoot)
+				fmt.Fprintf(stdout, "  ✗ No access to job root \"%s\" in Jenkins\n", spec.JobRoot)
 			} else {
-				fmt.Fprintf(stdout, "  ✗ Failed to check job root \"%s\": %v\n", repoRule.JobRoot, err)
+				fmt.Fprintf(stdout, "  ✗ Failed to check job root \"%s\": %v\n", spec.JobRoot, err)
 			}
 			result.errors++
 			return
 		}
-		fmt.Fprintf(stdout, "  ✓ Job root \"%s\" exists in Jenkins\n", repoRule.JobRoot)
+		fmt.Fprintf(stdout, "  ✓ Job root \"%s\" exists in Jenkins\n", spec.JobRoot)
 		result.passed++
 	}
 
 	// 7.3: Check for jobs in root
-	jobs, err := jClient.GetJobs(ctx, repoRule.JobRoot)
+	jobs, err := jClient.GetJobs(ctx, spec.JobRoot)
 	if err != nil {
-		fmt.Fprintf(stdout, "  ✗ Failed to get jobs from root \"%s\": %v\n", getJobRootDisplay(repoRule.JobRoot), err)
+		fmt.Fprintf(stdout, "  ✗ Failed to get jobs from root \"%s\": %v\n", getJobRootDisplay(spec.JobRoot), err)
 		result.errors++
 		return
 	}
 
 	if len(jobs) == 0 {
-		fmt.Fprintf(stdout, "  ⚠ No jobs found in root \"%s\"\n", getJobRootDisplay(repoRule.JobRoot))
+		fmt.Fprintf(stdout, "  ⚠ No jobs found in root \"%s\"\n", getJobRootDisplay(spec.JobRoot))
 		result.warnings++
 	} else {
-		fmt.Fprintf(stdout, "  ✓ Found %d job(s) in root \"%s\"\n", len(jobs), getJobRootDisplay(repoRule.JobRoot))
+		fmt.Fprintf(stdout, "  ✓ Found %d job(s) in root \"%s\"\n", len(jobs), getJobRootDisplay(spec.JobRoot))
 		result.passed++
 	}
 
 	// 7.4: Check job pattern match
 	if len(jobs) > 0 {
-		rendered, err := jobpattern.RenderCheck(repoRule.JobPattern)
+		rendered, err := jobpattern.RenderCheck(spec.JobPattern)
 		if err != nil {
-			fmt.Fprintf(stdout, "  ✗ Invalid job pattern \"%s\": %v\n", repoRule.JobPattern, err)
+			fmt.Fprintf(stdout, "  ✗ Invalid job pattern \"%s\": %v\n", spec.JobPattern, err)
 			result.errors++
 			return
 		}
 		pattern, err := regexp.Compile(rendered)
 		if err != nil {
-			fmt.Fprintf(stdout, "  ✗ Invalid job pattern \"%s\": invalid regex pattern: %v\n", repoRule.JobPattern, err)
+			fmt.Fprintf(stdout, "  ✗ Invalid job pattern \"%s\": invalid regex pattern: %v\n", spec.JobPattern, err)
 			result.errors++
 			return
 		}
@@ -252,7 +267,7 @@ func checkRepository(ctx context.Context, repoRule config.RepositoryRule, jClien
 			fmt.Fprintln(stdout, "  ✓ Job pattern matches at least one job")
 			result.passed++
 		} else {
-			fmt.Fprintf(stdout, "  ✗ No jobs match pattern \"%s\"\n", repoRule.JobPattern)
+			fmt.Fprintf(stdout, "  ✗ No jobs match pattern \"%s\"\n", spec.JobPattern)
 			result.errors++
 		}
 	} else {

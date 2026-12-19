@@ -22,15 +22,15 @@ type recordedStatus struct {
 }
 
 type recordingGitea struct {
-	mu          sync.Mutex
-	files       []gitea.PullRequestFile
-	commits     []gitea.PullRequestCommit
-	openPRs     []gitea.PullRequestSummary
-	listErr     error
-	commitsErr  error
-	openPRsErr  error
-	statusErr   error
-	commentErr  error
+	mu             sync.Mutex
+	files          []gitea.PullRequestFile
+	commits        []gitea.PullRequestCommit
+	openPRs        []gitea.PullRequestSummary
+	listErr        error
+	commitsErr     error
+	openPRsErr     error
+	statusErr      error
+	commentErr     error
 	comments       []string
 	commentIndices []int64
 	statuses       []recordedStatus
@@ -94,7 +94,7 @@ type unexpectedJenkins struct {
 	t *testing.T
 }
 
-func (u unexpectedJenkins) WaitForJob(context.Context, *regexp.Regexp, string, time.Duration, time.Duration) (*jenkins.Job, error) {
+func (u unexpectedJenkins) WaitForJob(context.Context, *regexp.Regexp, string, time.Duration, time.Duration, time.Duration) (*jenkins.Job, error) {
 	u.t.Errorf("WaitForJob should not be called")
 	return nil, errors.New("unexpected jenkins call")
 }
@@ -102,10 +102,7 @@ func (u unexpectedJenkins) WaitForJob(context.Context, *regexp.Regexp, string, t
 func blacklistConfig(t *testing.T, repos []config.RepositoryRule, rules ...config.CheckRule) *config.Config {
 	t.Helper()
 	if len(repos) == 0 {
-		repos = []config.RepositoryRule{{
-			Name:       "org/repo",
-			JobPattern: "^job-{{ .Number }}$",
-		}}
+		repos = []config.RepositoryRule{{Name: "org/repo"}}
 	}
 	attached := false
 	for i := range repos {
@@ -240,7 +237,7 @@ func TestProcessor_FileBlacklistPreviousFilename(t *testing.T) {
 
 func TestProcessor_FileBlacklistSkipsUnmatchedBranch(t *testing.T) {
 	cfg := blacklistConfig(t,
-		[]config.RepositoryRule{{Name: "org/repo", JobPattern: "^job-{{ .Number }}$", SuccessCommentTemplate: "comment"}},
+		[]config.RepositoryRule{jenkinsRepo("org/repo", &config.JenkinsJobLinkTrigger{JobPattern: "^job-{{ .Number }}$", SuccessCommentTemplate: "comment"})},
 		fileRule("forbidden", "checks/forbidden", []string{"^main$"}, []string{"go.sum"}),
 	)
 	gc := &recordingGitea{}
@@ -266,7 +263,7 @@ func TestProcessor_FileBlacklistSkipsUnmatchedBranch(t *testing.T) {
 
 func TestProcessor_FileBlacklistSynchronizedWithoutJenkins(t *testing.T) {
 	cfg := blacklistConfig(t,
-		[]config.RepositoryRule{{Name: "org/repo", JobPattern: "^job$"}},
+		[]config.RepositoryRule{{Name: "org/repo"}},
 		fileRule("forbidden", "checks/forbidden", []string{".*"}, []string{"go.sum"}),
 	)
 	gc := &recordingGitea{files: []gitea.PullRequestFile{{Filename: "main.go"}}}
@@ -291,7 +288,10 @@ func TestProcessor_FileBlacklistSynchronizedWithoutJenkins(t *testing.T) {
 }
 
 func TestProcessor_FileBlacklistListError(t *testing.T) {
-	cfg := blacklistConfig(t, nil, fileRule("forbidden", "checks/forbidden", []string{"^main$"}, []string{"go.sum"}))
+	cfg := blacklistConfig(t,
+		[]config.RepositoryRule{jenkinsRepo("org/repo", jenkinsSpec("^job-{{ .Number }}$"))},
+		fileRule("forbidden", "checks/forbidden", []string{"^main$"}, []string{"go.sum"}),
+	)
 	gc := &recordingGitea{listErr: errors.New("gitea down")}
 	gc.wg.Add(2)
 	proc := processor.New(cfg, stubJenkins{}, gc, nil)
@@ -312,7 +312,7 @@ func TestProcessor_FileBlacklistListError(t *testing.T) {
 
 func TestProcessor_FileBlacklistMissingSHA(t *testing.T) {
 	cfg := blacklistConfig(t,
-		[]config.RepositoryRule{{Name: "org/repo", JobPattern: "^x$", SuccessCommentTemplate: "comment"}},
+		[]config.RepositoryRule{jenkinsRepo("org/repo", &config.JenkinsJobLinkTrigger{JobPattern: "^x$", SuccessCommentTemplate: "comment"})},
 		fileRule("forbidden", "checks/forbidden", []string{"^main$"}, []string{"go.sum"}),
 	)
 	gc := &recordingGitea{}
@@ -354,7 +354,7 @@ func TestProcessor_FileBlacklistIgnoresClosed(t *testing.T) {
 
 func TestProcessor_FileBlacklistWithJenkinsComment(t *testing.T) {
 	cfg := blacklistConfig(t,
-		[]config.RepositoryRule{{Name: "org/repo", JobPattern: "^job-{{ .Number }}$", SuccessCommentTemplate: "job ok"}},
+		[]config.RepositoryRule{jenkinsRepo("org/repo", &config.JenkinsJobLinkTrigger{JobPattern: "^job-{{ .Number }}$", SuccessCommentTemplate: "job ok"})},
 		fileRule("forbidden", "checks/forbidden", []string{"^main$"}, []string{"go.sum"}),
 		fileRule("release-only", "checks/release", []string{"^release/.*"}, []string{"VERSION"}),
 	)
@@ -438,8 +438,8 @@ func TestProcessor_FileBlacklistStatusPostError(t *testing.T) {
 func TestProcessor_FileBlacklistSkipsOtherRepository(t *testing.T) {
 	cfg := blacklistConfig(t,
 		[]config.RepositoryRule{
-			{Name: "org/repo", JobPattern: "^job$"},
-			{Name: "org/other", JobPattern: "^job$"},
+			{Name: "org/repo"},
+			{Name: "org/other"},
 		},
 		fileRule("forbidden", "checks/forbidden", []string{".*"}, []string{"go.sum"}),
 	)

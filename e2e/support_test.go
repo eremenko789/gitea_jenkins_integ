@@ -484,6 +484,23 @@ func (g *giteaClient) getPR(fullName string, index int64) (prResponse, error) {
 	return pr, nil
 }
 
+func (g *giteaClient) reopenPR(fullName string, index int64) error {
+	owner, repo, err := splitRepo(fullName)
+	if err != nil {
+		return err
+	}
+	status, data, err := g.request(http.MethodPatch, fmt.Sprintf("/repos/%s/%s/pulls/%d", owner, repo, index), map[string]any{
+		"state": "open",
+	}, nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK && status != http.StatusCreated {
+		return fmt.Errorf("reopen pull request %d: status %d: %s", index, status, string(data))
+	}
+	return nil
+}
+
 func (g *giteaClient) listPRs(fullName, state string) ([]prResponse, error) {
 	owner, repo, err := splitRepo(fullName)
 	if err != nil {

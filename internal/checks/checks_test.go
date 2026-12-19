@@ -149,8 +149,7 @@ func compiledRule(name string, branches []string) config.CheckRule {
 		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
 		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
 		Repositories: []config.RepositoryRule{{
-			Name:       "org/repo",
-			JobPattern: "^x$",
+			Name:   "org/repo",
 			Checks: []config.CheckRule{{
 				Name:           name,
 				Type:           config.CheckTypeFileBlacklist,
@@ -171,8 +170,7 @@ func fileRule(t *testing.T, patterns []string) config.CheckRule {
 		Jenkins: config.JenkinsConfig{BaseURL: "https://j.example.com"},
 		Gitea:   config.GiteaConfig{BaseURL: "https://g.example.com", Token: "t"},
 		Repositories: []config.RepositoryRule{{
-			Name:       "org/repo",
-			JobPattern: "^x$",
+			Name:   "org/repo",
 			Checks: []config.CheckRule{{
 				Name:           "forbidden",
 				Type:           config.CheckTypeFileBlacklist,

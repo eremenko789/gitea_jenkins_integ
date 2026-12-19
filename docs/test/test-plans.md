@@ -28,6 +28,9 @@
 | Негативный | Ошибка репозитория (нет в Gitea) — проверка остальных репозиториев продолжается, `Summary` содержит `1 errors` и `1 warnings`, код 1 | `TestRunCheck_RepositoryErrorReturnsErrorAfterSummary` |
 | Основной | `job_pattern` исполняется Go template с заглушками: `{{.Number}}`, `{{ .Title }}` дают совпадение с джобой | `TestRunCheck_JobPatternRendering` |
 | Негативный | Ошибка компиляции regex после подстановки заглушек, отсутствие совпадений и ошибка исполнения шаблона — `✗ Invalid job pattern` или `✗ No jobs match pattern`, код 1 | `TestRunCheck_JobPatternRendering`, `TestRunCheck_JobPatternExecutionError` |
+| Граничный | У репозитория нет триггеров `jenkins_job_link` — Jenkins-проверки (job root, список задач, паттерн) пропускаются, запросов к папкам Jenkins нет | `TestRunCheck_NoJenkinsTriggersSkipsChecks` |
+| Основной | Несколько триггеров `jenkins_job_link` проверяются в порядке объявления, для каждого выводится результат и увеличиваются счётчики | `TestRunCheck_MultipleTriggersCheckedInOrder` |
+| Негативный | Ошибка `job_root`, списка задач или паттерна у одного триггера не останавливает проверку остальных, итог содержит ошибку и код 1 | `TestRunCheck_TriggerJobRootErrorDoesNotStopOthers`, `TestRunCheck_TriggerJobsListErrorDoesNotStopOthers`, `TestRunCheck_TriggerPatternErrorDoesNotStopOthers` |
 
 ---
 
@@ -56,12 +59,27 @@
 | Негативный | gitea.base_url пустой — ошибка | `TestValidate_MissingGiteaURL` |
 | Негативный | gitea.token пустой — ошибка | `TestValidate_MissingGiteaToken` |
 | Негативный | Репо без name (индекс 0) — ошибка | `TestValidate_RepoMissingName` |
-| Негативный | Репо без job_pattern — ошибка | `TestValidate_RepoMissingJobPattern` |
-| Граничный | У репо пустые poll_interval/timeout — наследуются из jenkins | `TestValidate_RepoInheritsIntervals` |
+| Негативный | Триггер без `job_pattern` — ошибка | `TestValidate_TriggerMissingJobPattern` |
+| Граничный | У триггера пустые poll_interval/timeout — наследуются из jenkins | `TestValidate_TriggerInheritsIntervals` |
 | Граничный | Пустые шаблоны комментариев — дефолтные строки | `TestValidate_DefaultTemplates` |
-| Негативный | Синтаксическая ошибка Go template в `job_pattern` — ошибка валидации/загрузки с именем репозитория | `TestValidate_InvalidJobPatternTemplate`, `TestLoad_InvalidJobPatternTemplate` |
+| Негативный | Синтаксическая ошибка Go template в `job_pattern` — ошибка валидации/загрузки с именем репозитория и триггера | `TestValidate_InvalidJobPatternTemplate`, `TestLoad_InvalidJobPatternTemplate` |
 | Граничный | Валидный шаблон `job_pattern` с некомпилируемым после подстановки regex — загрузка без ошибки | `TestValidate_ValidJobPatternTemplateWithDeferredRegexError` |
 | Граничный | Синтаксическая ошибка шаблона комментария — загрузка без ошибки (проверка отложена) | `TestLoad_InvalidCommentTemplateIsAllowed` |
+| Граничный | Строгий разбор YAML: неизвестные поля и устаревшие поля Jenkins на уровне репозитория отклоняются | `TestLoad_UnknownFieldsRejected`, `TestLoad_LegacyJenkinsFieldsRejected` |
+
+### triggers
+
+**Назначение:** разбор и валидация `repositories[].triggers`: события, целевые ветки, уникальность имени, тип `jenkins_job_link`, его настройки и `initial_delay`.
+
+| Тип | Тест-кейс | Тест |
+|-----|-----------|------|
+| Основной | YAML с триггером `jenkins_job_link`: поля, события, ветки, `initial_delay`, интервалы и шаблоны | `TestLoad_Triggers` |
+| Основной | Все допустимые события из фиксированного набора принимаются | `TestValidate_TriggerAllowedEvents` |
+| Негативный | Пустое/неизвестное имя, дубликат, пустой/неизвестный/дублирующийся `events`, пустой или некомпилируемый `target_branches`, неизвестный `type`, чужой вложенный объект, отсутствие `jenkins_job_link` | `TestValidate_TriggerFields` |
+| Граничный | Одинаковые имена триггеров в разных репозиториях допустимы | `TestValidate_TriggerFields` |
+| Граничный | `initial_delay`: отсутствует → `10s`, положительное значение, `0s` отключает, отрицательное — ошибка | `TestValidate_TriggerInitialDelay` |
+| Граничный | `job_root` необязателен | `TestValidate_TriggerOptionalJobRoot` |
+| Негативный | Все устаревшие поля Jenkins на уровне репозитория отклоняются строгим разбором YAML | `TestLoad_LegacyJenkinsFieldsRejected` |
 
 ### checks
 
@@ -269,16 +287,26 @@
 | Негативный | Процессор не запущен → ошибка | `TestProcessor_EnqueueNotStarted` |
 | Негативный | Очередь полная → ошибка | `TestProcessor_EnqueueQueueFull` |
 
-### processEvent
+### processEvent и runTriggers
 
-**Назначение:** по правилу репо обработать только opened; шаблон job_pattern → regex; WaitForJob; шаблон комментария; PostComment.
+**Назначение:** обработать правило репозитория: выполнить проверки, затем применимые триггеры в порядке объявления; для `jenkins_job_link` — шаблон `job_pattern` → regex, `WaitForJob` с `initial_delay`, шаблон комментария, `PostComment`.
 
 | Тип | Тест-кейс | Тест |
 |-----|-----------|------|
 | Основной | Репо настроен, action opened, джоба найдена → success comment | `TestProcessor_PostsSuccessComment` |
 | Основной | Репо настроен, джоба не найдена (timeout) → failure comment | `TestProcessor_PostsFailureCommentWhenNoJobFound` |
+| Основной | Триггер выполняется для `opened`, `synchronized`, `reopened` и других действий из `events` | `TestProcessor_TriggersRunForConfiguredEvents` |
+| Граничный | Событие не входит в `events` или ветка не совпала с `target_branches` → запросов к Jenkins и комментариев нет | `TestProcessor_TriggerSkippedWhenEventOrBranchDoesNotMatch` |
+| Основной | Несколько триггеров выполняются по порядку и публикуют свои комментарии | `TestProcessor_MultipleTriggersRunInOrder` |
+| Основной | Ошибка проверки не блокирует триггеры; `closed` запускает триггеры без проверок | `TestProcessor_ChecksFailureDoesNotBlockTriggers`, `TestProcessor_ClosedActionRunsTriggersWithoutChecks` |
+| Граничный | Нет применимых триггеров → нет запросов к Jenkins и комментариев | `TestProcessor_NoApplicableTriggersNoJenkinsCallsOrComments` |
+| Основной | Данные шаблонов изолированы между триггерами и шаблоном отказа | `TestProcessor_TemplateDataIsolatedBetweenTriggers` |
+| Основной | В `WaitForJob` передаётся эффективный `initial_delay` (по умолчанию `10s`, `0s`, явное значение) | `TestProcessor_WaitForJobReceivesEffectiveInitialDelay` |
+| Граничный | Ошибки шаблона `job_pattern`, regex и шаблона комментария одного триггера не мешают остальным | `TestProcessor_TriggerTemplateAndRegexErrorsDoNotBlockOthers` |
+| Граничный | Ошибка публикации комментария одного триггера не мешает остальным и не повторяется | `TestProcessor_TriggerCommentErrorDoesNotBlockOthers` |
+| Граничный | Ошибка Jenkins API → комментарий отказа | `TestProcessor_JenkinsAPIErrorPostsFailureComment` |
 | Граничный | Репозиторий без правила → Gitea не вызывается | `TestProcessor_ProcessEvent_RepoNotConfigured` |
-| Граничный | action synchronized/reopened/closed → комментарий Jenkins не публикуется | `TestProcessor_ProcessEvent_IgnoredAction` |
+| Граничный | action synchronized/reopened/closed при `events: [opened]` → комментарий Jenkins не публикуется | `TestProcessor_ProcessEvent_IgnoredAction` |
 | Граничный | repository.full_name пустой → выход без паники | `TestProcessor_ProcessEvent_EmptyRepoName` |
 | Граничный | Невалидный job_pattern (некомпилируемый regex после шаблона) → выход без паники, без комментария | `TestProcessor_ProcessEvent_InvalidJobPattern` |
 | Граничный | Ошибка шаблона комментария (невалидный синтаксис) → без комментария | `TestProcessor_InvalidCommentTemplate` |
@@ -287,7 +315,7 @@
 
 ### runChecks
 
-**Назначение:** для `opened`/`synchronized`/`reopened` выбрать правила по `base.ref`, получить файлы PR и опубликовать статус коммита. Поиск Jenkins выполняется только для `opened`.
+**Назначение:** для `opened`/`synchronized`/`reopened` выбрать правила по `base.ref`, получить файлы PR и опубликовать статус коммита. Поиск Jenkins выполняется применимыми триггерами `jenkins_job_link` по их `events` и `target_branches` (например, при `events: [opened]` — только при создании PR).
 
 | Тип | Тест-кейс | Тест |
 |-----|-----------|------|
@@ -336,6 +364,20 @@
 |-----|-----------|------|
 | Основной | Валидный шаблон и данные → строка | через процессор (success/failure templates) |
 | Негативный | Невалидный синтаксис шаблона → ошибка | через процессор с битым шаблоном |
+
+---
+
+## internal/triggers
+
+### Applicable
+
+**Назначение:** выбрать применимые триггеры по вхождению `action` в `events` и совпадению `pull_request.base.ref` с `target_branches`, сохранив порядок объявления.
+
+| Тип | Тест-кейс | Тест |
+|-----|-----------|------|
+| Основной | Совпадение события и ветки, несколько `target_branches`, порядок объявления | `TestApplicable_MatchesEventsAndBranches`, `TestApplicable_PreservesDeclarationOrder` |
+| Граничный | Нет совпадения по событию или ветке, неизвестное действие, пустой список | `TestApplicable_MatchesEventsAndBranches`, `TestApplicable_EmptyList` |
+| Основной | `TriggerRule.MatchesAction` и `MatchesTargetBranch` | `TestTriggerRule_MatchingMethods` |
 
 ---
 
@@ -393,7 +435,7 @@
 
 ### WaitForJob
 
-**Назначение:** опрос GetJobs по интервалу до таймаута; вернуть найденную джобу или ошибку.
+**Назначение:** выдержать `initial_delay` с учётом отмены контекста, затем опрашивать GetJobs по интервалу до `timeout` (отсчёт после задержки); вернуть найденную джобу или ошибку.
 
 | Тип | Тест-кейс | Тест |
 |-----|-----------|------|
@@ -401,6 +443,10 @@
 | Основной | Таймаут — джоба не найдена → ошибка | `TestWaitForJobTimeout` |
 | Граничный | Джобы есть, но ни одна не совпадает с паттерном → таймаут | `TestWaitForJob_NoMatch` |
 | Основной | job_root непустой — правильный путь | `TestWaitForJobWithJobRoot` |
+| Основной | До истечения `initial_delay` запросов нет, первый запрос сразу после задержки | `TestWaitForJob_InitialDelay` |
+| Граничный | `initial_delay: 0` — первый запрос немедленно | `TestWaitForJob_ZeroInitialDelayImmediate` |
+| Граничный | Отмена контекста во время задержки прерывает ожидание без запроса | `TestWaitForJob_CancelDuringInitialDelay` |
+| Граничный | `timeout` отсчитывается после `initial_delay` | `TestWaitForJob_TimeoutStartsAfterInitialDelay` |
 
 ---
 
@@ -527,10 +573,11 @@
 | cmd/webhook-service | check_test.go |
 | internal/config | config_test.go |
 | internal/checks | checks_test.go, conventional_test.go, open_prs_test.go, glob_test.go |
+| internal/triggers | triggers_test.go |
 | internal/conventional | validate_test.go |
 | internal/jobpattern | jobpattern_test.go |
 | internal/server | server_test.go |
-| internal/processor | processor_test.go, checks_test.go, conventional_checks_test.go, open_prs_checks_test.go |
+| internal/processor | processor_test.go, triggers_test.go, checks_test.go, conventional_checks_test.go, open_prs_checks_test.go |
 | internal/jenkins | client_test.go |
 | internal/gitea | client_test.go, commits_test.go, open_prs_test.go |
 | pkg/webhook | types_test.go |

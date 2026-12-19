@@ -5,11 +5,31 @@
 ## Добавить правило репозитория (новый репозиторий)
 
 1. Открыть [config.example.yaml](../config.example.yaml) и при необходимости [internal/config/config.go](../internal/config/config.go) (структура `RepositoryRule`).
-2. В секцию `repositories` добавить новый элемент с обязательными полями:
+2. В секцию `repositories` добавить новый элемент с обязательным полем:
    - `name` — полное имя репозитория `owner/repo`, уникальное в пределах списка `repositories`.
-   - `job_pattern` — строка regex с опциональным Go-шаблоном (например `{{ .Number }}`).
-3. При необходимости задать: `job_root`, `poll_interval`, `timeout`, `success_comment_template`, `failure_comment_template`. Если не заданы, применяются значения по умолчанию из `Validate()` (глобальные из `jenkins` и шаблоны по умолчанию).
+3. При необходимости добавить списки `checks` (проверки) и/или `triggers` (триггеры). Настройки Jenkins на уровне репозитория (`job_root`, `job_pattern`, `poll_interval`, `timeout`, шаблоны комментариев) больше не задаются — они перенесены в триггер `triggers[].jenkins_job_link`; устаревшие поля на уровне репозитория отклоняются строгим разбором YAML как неизвестные ключи.
 4. Индекс репозиториев строится автоматически при `Load()` через `buildIndex()`; отдельно менять код не нужно. Документацию по полям обновить в [docs/configuration.md](configuration.md).
+
+## Добавить триггер `jenkins_job_link`
+
+1. В правиле нужного репозитория в [config.example.yaml](../config.example.yaml) (и в рабочем конфиге) добавить элемент в `triggers`:
+   - `name` — уникальное в пределах репозитория имя триггера;
+   - `type: jenkins_job_link`;
+   - `events` — непустой список действий pull request Gitea из фиксированного набора (например `events: [opened]` или `events: [opened, reopened]`);
+   - `target_branches` — регулярные выражения Go для целевой ветки PR (`pull_request.base.ref`), например `[".*"]`.
+2. В `jenkins_job_link` задать `job_pattern` (обязателен, Go template с полями `Number`, `Title`, `Repo`, `Sender`, `Timeout`), при необходимости `job_root`, `initial_delay` (по умолчанию `10s`, `0s` отключает ожидание, отрицательное значение — ошибка), `poll_interval`, `timeout`, `success_comment_template`, `failure_comment_template`. Если `poll_interval`/`timeout` не заданы, берутся из `jenkins`; `timeout` отсчитывается после `initial_delay`.
+3. Код менять не нужно: `Validate()` проверяет триггеры и компилирует `target_branches`; процессор после проверок запускает применимые триггеры в порядке объявления, а ошибка одного триггера не мешает остальным. Для проверки настроек Jenkins используйте `webhook-service check` — он проверяет каждый триггер `jenkins_job_link`.
+
+## Добавить тип триггера
+
+Структура `repositories[].triggers` общая для всех типов: общие поля (`name`, `type`, `events`, `target_branches`) и настройки во вложенном объекте с ключом, равным `type`.
+
+1. В [internal/config/config.go](../internal/config/config.go) добавить константу `TriggerType*` и структуру настроек.
+2. Добавить в `TriggerRule` указатель на эту структуру с тегом `yaml:"<type>"`.
+3. В `validateRepositoryTriggers` / `rejectForeignSpecs` принять новый `type`: проверить, что заполнен свой объект и не заполнены чужие, реализовать валидацию и значения по умолчанию.
+4. В [internal/processor/processor.go](../internal/processor/processor.go) добавить ветку обработки в `runTriggers` для нового `trigger.Type`.
+5. Если триггеру нужны новые поля в шаблонах, расширить карту данных, которая строится заново для каждого триггера.
+6. Обновить [config.example.yaml](../config.example.yaml), [docs/configuration.md](configuration.md), [docs/glossary.md](glossary.md) и [docs/test/test-plans.md](test/test-plans.md).
 
 ## Добавить опцию конфига
 
@@ -31,7 +51,7 @@
 1. В правиле нужного репозитория в [config.example.yaml](../config.example.yaml) (и в рабочем конфиге) добавить элемент в `checks`. Если поля `checks` нет, его можно добавить: без него проверки для репозитория не выполняются.
 2. Заполнить общие поля: `name`, `type: file_blacklist`, `target_branches` (регулярные выражения целевой ветки). При необходимости — `context`, `success_description`, `failure_description`.
 3. В `file_blacklist.patterns` перечислить glob-шаблоны файлов. Точный путь, `*`/`?` внутри одного сегмента и `**` через каталоги описаны в [configuration.md](configuration.md).
-4. Отдельно менять код не нужно: `Validate()` компилирует выражения веток, процессор публикует статус при создании (`opened`), обновлении (`synchronized`) и повторном открытии (`reopened`). Поиск джобы Jenkins при этом не запускается, кроме действия `opened`.
+4. Отдельно менять код не нужно: `Validate()` компилирует выражения веток, процессор публикует статус при создании (`opened`), обновлении (`synchronized`) и повторном открытии (`reopened`). Поиск джобы Jenkins выполняется только применимыми триггерами репозитория (см. раздел «Добавить триггер `jenkins_job_link`»), а не проверками.
 
 ## Добавить правило проверки conventional_commits
 

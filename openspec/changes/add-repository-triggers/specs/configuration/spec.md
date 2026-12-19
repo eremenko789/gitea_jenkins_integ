@@ -27,8 +27,8 @@
 
 #### Scenario: Устаревшие поля Jenkins на уровне репозитория
 - **WHEN** в элементе `repositories` задано хотя бы одно из полей `job_root`, `job_pattern`, `poll_interval`, `timeout`, `success_comment_template`, `failure_comment_template`
-- **THEN** валидация завершается ошибкой
-- **AND** сообщение указывает перенести настройки Jenkins в `repositories[].triggers[]` с `type: jenkins_job_link`
+- **THEN** загрузка конфигурации завершается ошибкой строгого разбора YAML об неизвестном поле
+- **AND** это общее правило действует для любых неизвестных ключей в конфигурации
 
 #### Scenario: Отсутствие проверок
 - **WHEN** поля `checks` и `triggers` у репозитория отсутствуют или пусты
