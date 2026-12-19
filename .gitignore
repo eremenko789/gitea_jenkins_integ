@@ -33,3 +33,7 @@ go.work.sum
 config.yaml
 bin/
 certs/
+
+# E2E stand artifacts
+e2e/node_modules/
+e2e/reports/

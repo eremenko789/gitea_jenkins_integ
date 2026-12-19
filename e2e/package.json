@@ -1,0 +1,13 @@
+{
+  "name": "gitea-jenkins-e2e-report",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Генератор Markdown и PDF отчёта e2e-тестов со скриншотами Gitea и Jenkins",
+  "type": "module",
+  "scripts": {
+    "report": "node report/generate.mjs"
+  },
+  "dependencies": {
+    "playwright": "1.66.1"
+  }
+}

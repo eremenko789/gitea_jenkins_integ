@@ -9,8 +9,9 @@
 - Периодическое опрашивание Jenkins до истечения таймаута.
 - Автоматический комментарий в Gitea: ссылка на найденную джобу или уведомление об отсутствии.
 - Проверки pull request в `repositories[].checks` с публикацией статуса коммита. Тип `file_blacklist` запрещает изменение заданных файлов, а `conventional_commits` проверяет все коммиты PR на соответствие Conventional Commits 1.0.0; при неуспехе этой проверки в PR дополнительно публикуется комментарий со списком невалидных коммитов. Правила привязываются к репозиторию и к целевой ветке регулярным выражением. Поле `checks` может отсутствовать.
-- Makefile с командами сборки, тестирования, линтинга, расчёта покрытия и упаковки в Docker.
+- Makefile с командами сборки, тестирования, линтинга, расчёта покрытия и упаковки в Docker (цели сгруппированы в `makefiles/*.mk` и подключаются через `include`).
 - Готовые Dockerfile и docker-compose.yml.
+- Локальный E2E-стенд с Gitea и Jenkins в Docker Compose (`make e2e`): сценарии для всех типов проверок, скриншоты Gitea/Jenkins и отчёт в Markdown и PDF.
 - Github Actions workflow для ветки `main`, Pull Request и тегов формата `v*.*.*`.
 
 ## Быстрый старт
@@ -46,6 +47,9 @@
 - `make lint` — `go vet`.
 - `make tidy` — обновление зависимостей.
 - `make docker-build` / `make docker-run` — сборка и запуск контейнера.
+- `make e2e` — полный цикл локальных E2E-тестов: поднять стенд Gitea + Jenkins в Docker Compose, выполнить сценарии всех проверок, сформировать отчёт `e2e/reports/e2e-report.md` и `e2e/reports/e2e-report.pdf` со скриншотами.
+- `make e2e-up` / `make e2e-down` / `make e2e-clean` — поднять, остановить стенд или удалить его тома.
+- `make e2e-test` / `make e2e-report` — только тесты против поднятого стенда / только генерация отчёта.
 - `make ci` — последовательное выполнение `tidy`, `lint`, `test`, `build`, `cover`.
 
 ## GitHub Actions
@@ -65,6 +69,7 @@ Workflow `.github/workflows/ci.yml` запускается на:
 - `internal/jenkins`: клиент Jenkins REST API, ожидание появления джоб по regex.
 - `internal/gitea`: клиент Gitea API (файлы и коммиты PR, статусы коммитов, комментарии).
 - `pkg/webhook`: модели входящих webhook-событий.
+- `e2e/`: локальный стенд Gitea + Jenkins (`docker-compose.yml`, инициализация, e2e-тесты, генератор отчёта).
 - `config.example.yaml`: пример конфигурации.
 - `Dockerfile`, `docker-compose.yml`: контейнеризация.
 
@@ -74,6 +79,12 @@ Workflow `.github/workflows/ci.yml` запускается на:
 make cover
 ```
 Файл `coverage.out` пригоден для загрузки в CI и отдельного анализа (`go tool cover -html=coverage.out`).
+
+Локальные end-to-end тесты с настоящими Gitea и Jenkins запускаются через Docker Compose:
+```bash
+make e2e
+```
+Стенд поднимается из `e2e/docker-compose.yml` (Gitea `http://localhost:3000`, Jenkins `http://localhost:8080`, webhook-service `http://localhost:18081`), проверяет `file_blacklist`, `conventional_commits`, Jenkins-комментарий/сборку, `synchronized` и таймаут, после чего формирует `e2e/reports/e2e-report.md` и `e2e/reports/e2e-report.pdf` со скриншотами Gitea и Jenkins. Подробности — в [docs/test/e2e.md](docs/test/e2e.md).
 
 ## Настройка Gitea и Jenkins
 1. **Gitea**: создайте webhook для события Pull Request, укажите URL сервиса и HMAC secret (`server.webhook_secret`).

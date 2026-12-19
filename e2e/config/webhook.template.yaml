@@ -1,0 +1,58 @@
+server:
+  listen_addr: ":8080"
+  webhook_secret: "e2e-webhook-secret"
+  worker_pool_size: 4
+  queue_size: 100
+
+jenkins:
+  base_url: "http://jenkins:8080"
+  username: "admin"
+  api_token: "admin"
+  poll_interval: 1s
+  timeout: 20s
+  insecure_skip_verify: false
+
+gitea:
+  base_url: "http://gitea:3000/api/v1"
+  token: "${GITEA_TOKEN}"
+  insecure_skip_verify: false
+
+repositories:
+  - name: "e2e/demo"
+    job_root: ""
+    job_pattern: "^PR-{{ .Number }}-build$"
+    poll_interval: 500ms
+    timeout: 15s
+    success_comment_template: "✅ Jenkins job {{ .JobName }} detected: {{ .JobURL }}"
+    failure_comment_template: "⚠️ Jenkins job not detected for PR {{ .Number }} within timeout ({{ .Timeout }})."
+    checks:
+      - name: file-blacklist
+        type: file_blacklist
+        context: "checks/file-blacklist"
+        target_branches:
+          - "^main$"
+        success_description: "Файлы из чёрного списка не изменены"
+        failure_description: "Изменены файлы из чёрного списка"
+        file_blacklist:
+          patterns:
+            - "secrets/**"
+            - "*.secret"
+            - "go.sum"
+
+      - name: conventional-commits
+        type: conventional_commits
+        context: "checks/conventional-commits"
+        target_branches:
+          - "^main$"
+        success_description: "Все коммиты соответствуют Conventional Commits"
+        failure_description: "Есть коммиты, не соответствующие Conventional Commits"
+        conventional_commits:
+          allowed_types: []
+          skip_merge_commits: true
+
+  - name: "e2e/timeout"
+    job_root: ""
+    job_pattern: "^PR-{{ .Number }}-timeout$"
+    poll_interval: 500ms
+    timeout: 3s
+    failure_comment_template: "⚠️ Jenkins job not detected for PR {{ .Number }} within timeout ({{ .Timeout }})."
