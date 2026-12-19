@@ -1,34 +1,36 @@
 # Документация проекта Gitea–Jenkins Webhook Bridge
 
-## Обзор
+Сервис принимает вебхуки Gitea о pull request, выполняет проверки из `repositories[].checks` и применимые триггеры из `repositories[].triggers`.
 
-Микросервис на Go, принимающий вебхуки от Gitea о Pull Request. Для правил из `repositories[].checks` публикует статус коммита: проверка чёрного списка файлов (`file_blacklist`), проверка всех коммитов PR на формат Conventional Commits (`conventional_commits`) и проверка наличия открытых PR с названием по регулярному выражению (`open_prs`) с привязкой к репозиторию и целевой ветке. Затем выполняет применимые триггеры из `repositories[].triggers` в порядке объявления: триггер `jenkins_job_link` по выбранным событиям и целевым веткам ожидает джобу Jenkins (с `initial_delay` перед первым опросом) и оставляет комментарий.
+## Источники истины
 
-Источники истины: [README.md](../README.md), [config.example.yaml](../config.example.yaml), [internal/config/config.go](../internal/config/config.go), [Makefile](../Makefile), [.github/workflows/ci.yml](../.github/workflows/ci.yml).
+- **Поведение, требования и сценарии** — спецификации в [openspec/specs](../openspec/specs) и активные изменения в [openspec/changes](../openspec/changes). В `docs/` эти требования не дублируются.
+- **Пример конфигурации** — [config.example.yaml](../config.example.yaml), схема и загрузка — [internal/config/config.go](../internal/config/config.go).
+- **Сборка, тесты и запуск** — [Makefile](../Makefile), [makefiles](../makefiles), CI — [.github/workflows/ci.yml](../.github/workflows/ci.yml).
 
-## Оглавление документации
+## Документы
 
-| Документ | Описание |
-|----------|----------|
-| [Архитектура](architecture.md) | Компоненты, пакеты, поток данных |
-| [Конфигурация](configuration.md) | Формат YAML, секции, значения по умолчанию, валидация |
-| [Установка и запуск](setup.md) | Быстрый старт, локально, Docker, настройка Gitea и Jenkins |
-| [Команды приложения](commands/README.md) | Команды `run` и `check`: синтаксис, флаги, примеры |
-| [Требования](requirements.md) | Версия Go, ОС, зависимости |
-| [Правила для разработчиков](developer-rules.md) | Makefile, CI, линт, тесты, релизы |
-| [Тестирование](test/README.md) | Тест-планы, примеры запросов для интеграции, запуск тестов |
-| [E2E-стенд Gitea + Jenkins](test/e2e.md) | Локальный Docker Compose стенд, сценарии всех проверок, отчёт Markdown/PDF со скриншотами |
+| Документ | Назначение |
+|----------|------------|
+| [architecture.md](architecture.md) | Компоненты, пакеты и поток обработки события |
+| [configuration.md](configuration.md) | Структура конфигурации и ссылки на её описание |
+| [setup.md](setup.md) | Быстрый старт, локальный запуск, Docker, настройка Gitea и Jenkins |
+| [requirements.md](requirements.md) | Версия Go, окружение и внешние зависимости |
+| [developer-rules.md](developer-rules.md) | Команды Makefile, CI, тесты и релизы |
+| [conventions.md](conventions.md) | Именование, обработка ошибок, логирование и стиль кода |
+| [test/README.md](test/README.md) | Запуск тестов |
+| [test/e2e.md](test/e2e.md) | Локальный E2E-стенд Gitea + Jenkins |
 
-## Документация для агентов
+## Спецификации OpenSpec
 
-Единые документы для LLM и агентов (без дублирования с основной документацией):
-
-| Файл | Назначение |
-|------|------------|
-| [architecture.md](architecture.md) | Компоненты, поток данных, пакеты, карта файлов, краткий контекст для агентов |
-| [glossary.md](glossary.md) | Глоссарий терминов (PR, job, webhook, правило репозитория и т.д.) |
-| [api-surface.md](api-surface.md) | HTTP-эндпоинты, форматы запросов/ответов, экспортируемые типы |
-| [common-tasks.md](common-tasks.md) | Типовые задачи: добавить репозиторий, опцию конфига, эндпоинт |
-| [conventions.md](conventions.md) | Именование, ошибки, логирование, стиль кода |
-| [commands/README.md](commands/README.md) | CLI: команды `run`, `check` — синтаксис, флаги, коды возврата |
-| [test/README.md](test/README.md) | Документация по тестам: тест-планы, примеры запросов к Jenkins/Gitea |
+| Спецификация | О чём |
+|--------------|-------|
+| [configuration](../openspec/specs/configuration/spec.md) | Загрузка и валидация конфигурации, правила проверок и триггеров |
+| [service-cli](../openspec/specs/service-cli/spec.md) | Команды `run` и `check`, флаги, вывод и коды возврата |
+| [webhook-http-api](../openspec/specs/webhook-http-api/spec.md) | HTTP-эндпоинты, подпись вебхука, формат события |
+| [event-processing](../openspec/specs/event-processing/spec.md) | Очередь, воркеры, порядок обработки события и номера PR |
+| [pull-request-checks](../openspec/specs/pull-request-checks/spec.md) | Выбор правил, публикация статусов и запросы к Gitea |
+| [jenkins-job-notifications](../openspec/specs/jenkins-job-notifications/spec.md) | Поиск задачи Jenkins и комментарии в PR |
+| [file-blacklist-check](../openspec/specs/file-blacklist-check/spec.md) | Проверка `file_blacklist` |
+| [conventional-commits-check](../openspec/specs/conventional-commits-check/spec.md) | Проверка `conventional_commits` |
+| [open-prs-check](../openspec/specs/open-prs-check/spec.md) | Проверка `open_prs` |

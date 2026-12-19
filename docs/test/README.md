@@ -1,18 +1,22 @@
-# Документация по тестированию
+# Тестирование
 
-В этом разделе собрана вся документация по тестам проекта.
+Тесты размещены рядом с кодом в файлах `*_test.go`. Подробные сценарии и правила TDD — в [AGENTS.md](../../AGENTS.md) и спецификациях [openspec/specs](../../openspec/specs).
 
-## Содержание
+## Команды
 
-- **[test-plans.md](test-plans.md)** — тест-планы по функциям: основные и граничные тест-кейсы, привязка к тестам в коде.
-- **[integration-requests.md](integration-requests.md)** — примеры HTTP-запросов и ответов для Jenkins, Gitea и вебхука; условия запуска интеграционных тестов.
-- **[e2e.md](e2e.md)** — локальный E2E-стенд Gitea + Jenkins в Docker Compose, сценарии всех типов проверок, генерация отчёта Markdown/PDF со скриншотами.
+- Быстрый прогон: `go test ./...`.
+- Полный прогон с покрытием: `make test` — `go test -race -tags=integration -covermode=atomic -coverprofile=coverage.out ./cmd/... ./internal/... ./pkg/...`, затем отчёт `go tool cover -func` и `coverage.html`.
+- Локальный E2E-стенд: `make e2e` — см. [e2e.md](e2e.md).
 
-## Запуск тестов
+## Интеграционные тесты
 
-- **Тесты (с покрытием):** `make test` — юнит-тесты с покрытием, интеграционные тесты, вывод по функциям, генерация `coverage.out` и `coverage.html`
-- **Только юнит-тесты:** `make test-unit` (без покрытия)
-- **Только интеграционные тесты:** `make test-integration` (требуют переменные окружения, см. [integration-requests.md](integration-requests.md))
-- **E2E-стенд Gitea + Jenkins:** `make e2e` — поднять `e2e/docker-compose.yml`, прогнать сценарии всех проверок и сгенерировать отчёт `e2e/reports/e2e-report.md` и `e2e/reports/e2e-report.pdf` со скриншотами; см. [e2e.md](e2e.md)
+Файлы с build tag `integration`:
 
-Тесты размещены рядом с кодом: `*_test.go` в соответствующих пакетах.
+- `internal/jenkins/integration_test.go` — проверяет доступность Jenkins; нужны `JENKINS_BASE_URL` и при необходимости `JENKINS_USERNAME`, `JENKINS_API_TOKEN`.
+- `internal/gitea/integration_test.go` — проверяет доступность Gitea; нужны `GITEA_BASE_URL` и `GITEA_TOKEN`.
+
+Без переменных окружения тесты пропускаются (`t.Skip`). Запуск только интеграционных тестов:
+
+```bash
+go test -tags=integration ./internal/jenkins ./internal/gitea
+```
