@@ -12,11 +12,15 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/example/gitea-jenkins-webhook/internal/conventional"
 )
 
 const (
 	// CheckTypeFileBlacklist — проверка, что pull request не меняет файлы из чёрного списка.
 	CheckTypeFileBlacklist = "file_blacklist"
+	// CheckTypeConventionalCommits — проверка, что все коммиты pull request соответствуют Conventional Commits.
+	CheckTypeConventionalCommits = "conventional_commits"
 
 	maxCommitStatusContextLen = 255
 )
@@ -65,6 +69,15 @@ type FileBlacklistCheck struct {
 	Patterns []string `yaml:"patterns"`
 }
 
+// ConventionalCommitsCheck задаёт настройки проверки типа conventional_commits.
+// AllowedTypes — разрешённые типы коммитов (пустой список означает типы по умолчанию).
+// SkipMergeCommits определяет, пропускать ли сгенерированные Git коммиты Merge/Revert;
+// при отсутствии значения пропуск включён.
+type ConventionalCommitsCheck struct {
+	AllowedTypes     []string `yaml:"allowed_types,omitempty"`
+	SkipMergeCommits *bool    `yaml:"skip_merge_commits,omitempty"`
+}
+
 // CheckRule — правило проверки pull request.
 // Общие поля одинаковы для всех типов и описывают, когда проверка применяется
 // и какой статус коммита публикуется. Настройки конкретного типа лежат во вложенном
@@ -83,7 +96,8 @@ type CheckRule struct {
 	FailureDescription string   `yaml:"failure_description"`
 	TargetBranches     []string `yaml:"target_branches"`
 
-	FileBlacklist *FileBlacklistCheck `yaml:"file_blacklist,omitempty"`
+	FileBlacklist       *FileBlacklistCheck       `yaml:"file_blacklist,omitempty"`
+	ConventionalCommits *ConventionalCommitsCheck `yaml:"conventional_commits,omitempty"`
 
 	targetBranches []*regexp.Regexp `yaml:"-"`
 }
@@ -250,6 +264,10 @@ func validateRepositoryChecks(repoName string, rules []CheckRule) error {
 			if err := validateFileBlacklist(ch); err != nil {
 				return fmt.Errorf("repository %s: %w", repoName, err)
 			}
+		case CheckTypeConventionalCommits:
+			if err := validateConventionalCommits(ch); err != nil {
+				return fmt.Errorf("repository %s: %w", repoName, err)
+			}
 		default:
 			return fmt.Errorf("repository %s: check %q: unknown type %q", repoName, ch.Name, ch.Type)
 		}
@@ -262,6 +280,41 @@ func validateRepositoryChecks(repoName string, rules []CheckRule) error {
 func (ch *CheckRule) rejectForeignSpecs() error {
 	if ch.Type != CheckTypeFileBlacklist && ch.FileBlacklist != nil {
 		return fmt.Errorf("check %q: file_blacklist settings do not belong to type %q", ch.Name, ch.Type)
+	}
+	if ch.Type != CheckTypeConventionalCommits && ch.ConventionalCommits != nil {
+		return fmt.Errorf("check %q: conventional_commits settings do not belong to type %q", ch.Name, ch.Type)
+	}
+	return nil
+}
+
+// validateConventionalCommits проверяет настройки проверки conventional_commits
+// и подставляет значения по умолчанию.
+func validateConventionalCommits(ch *CheckRule) error {
+	if ch.ConventionalCommits == nil {
+		return fmt.Errorf("check %q: conventional_commits settings are required", ch.Name)
+	}
+	normalized := make([]string, 0, len(ch.ConventionalCommits.AllowedTypes))
+	seen := make(map[string]struct{}, len(ch.ConventionalCommits.AllowedTypes))
+	for idx, typ := range ch.ConventionalCommits.AllowedTypes {
+		typ = strings.ToLower(strings.TrimSpace(typ))
+		if typ == "" {
+			return fmt.Errorf("check %q: conventional_commits.allowed_types[%d] must not be empty", ch.Name, idx)
+		}
+		if _, ok := seen[typ]; ok {
+			continue
+		}
+		seen[typ] = struct{}{}
+		normalized = append(normalized, typ)
+	}
+	if len(normalized) == 0 {
+		normalized = append([]string(nil), conventional.DefaultAllowedTypes...)
+	}
+	ch.ConventionalCommits.AllowedTypes = normalized
+	if ch.SuccessDescription == "" {
+		ch.SuccessDescription = "Все коммиты соответствуют Conventional Commits"
+	}
+	if ch.FailureDescription == "" {
+		ch.FailureDescription = "Есть коммиты, не соответствующие Conventional Commits"
 	}
 	return nil
 }
@@ -315,6 +368,37 @@ func (r CheckRule) MatchesTargetBranch(branch string) bool {
 		}
 	}
 	return false
+}
+
+// SkipMerge сообщает, нужно ли пропускать сгенерированные Git коммиты Merge/Revert.
+// Для проверки conventional_commits по умолчанию пропуск включён.
+func (c *ConventionalCommitsCheck) SkipMerge() bool {
+	if c == nil || c.SkipMergeCommits == nil {
+		return true
+	}
+	return *c.SkipMergeCommits
+}
+
+// AllowedTypeSet возвращает множество разрешённых типов коммитов.
+// Пустой список означает типы по умолчанию.
+func (c *ConventionalCommitsCheck) AllowedTypeSet() map[string]struct{} {
+	if c == nil || len(c.AllowedTypes) == 0 {
+		return conventional.DefaultTypeSet()
+	}
+	return conventional.TypeSet(c.AllowedTypes)
+}
+
+// SkipMerge сообщает, пропускаются ли для правила Merge/Revert-коммиты.
+func (r CheckRule) SkipMerge() bool {
+	if r.ConventionalCommits == nil {
+		return true
+	}
+	return r.ConventionalCommits.SkipMerge()
+}
+
+// AllowedTypeSet возвращает разрешённые типы коммитов правила conventional_commits.
+func (r CheckRule) AllowedTypeSet() map[string]struct{} {
+	return r.ConventionalCommits.AllowedTypeSet()
 }
 
 // buildIndex строит индекс репозиториев для быстрого поиска правил по полному имени репозитория.

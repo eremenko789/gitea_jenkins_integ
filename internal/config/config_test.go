@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/example/gitea-jenkins-webhook/internal/config"
+	"github.com/example/gitea-jenkins-webhook/internal/conventional"
 )
 
 func TestLoad(t *testing.T) {
@@ -326,11 +327,29 @@ func TestLoad_ExampleConfig(t *testing.T) {
 			t.Fatalf("repo-two checks should be absent, got %+v", repo.Checks)
 		}
 	}
-	if len(checks) != 1 || checks[0].Type != config.CheckTypeFileBlacklist {
+	if len(checks) != 2 {
 		t.Fatalf("example checks = %+v", checks)
 	}
-	if !checks[0].MatchesTargetBranch("main") {
-		t.Fatal("example check should match main")
+	byType := map[string]config.CheckRule{}
+	for _, ch := range checks {
+		byType[ch.Type] = ch
+	}
+	fileCh, ok := byType[config.CheckTypeFileBlacklist]
+	if !ok || !fileCh.MatchesTargetBranch("main") {
+		t.Fatalf("example file_blacklist check = %+v", fileCh)
+	}
+	convCh, ok := byType[config.CheckTypeConventionalCommits]
+	if !ok {
+		t.Fatalf("example conventional check missing: %+v", checks)
+	}
+	if !convCh.MatchesTargetBranch("main") || !convCh.MatchesTargetBranch("release/1.0") {
+		t.Fatal("example conventional check should match all branches")
+	}
+	if len(convCh.ConventionalCommits.AllowedTypes) != len(conventional.DefaultAllowedTypes) {
+		t.Fatalf("example allowed types = %+v", convCh.ConventionalCommits.AllowedTypes)
+	}
+	if !convCh.ConventionalCommits.SkipMerge() {
+		t.Fatal("example conventional check should skip merge commits by default")
 	}
 }
 
@@ -581,4 +600,218 @@ func TestNewHTTPClient_TransportNotNil(t *testing.T) {
 		t.Fatal("expected Transport to be set")
 	}
 	_ = req
+}
+
+func TestLoad_ConventionalCommitsCheck(t *testing.T) {
+	cfgContent := `
+jenkins:
+  base_url: "https://jenkins.example.com"
+gitea:
+  base_url: "https://gitea.example.com"
+  token: "secret"
+repositories:
+  - name: "org/repo"
+    job_pattern: "^build$"
+    checks:
+      - name: commit-format
+        type: conventional_commits
+        target_branches:
+          - ".*"
+        success_description: "ok commits"
+        failure_description: "bad commits"
+        conventional_commits:
+          allowed_types:
+            - " Feature "
+            - "DEPS"
+            - "feature"
+          skip_merge_commits: false
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(cfgContent), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	ch := cfg.Repositories[0].Checks[0]
+	if ch.Type != config.CheckTypeConventionalCommits {
+		t.Fatalf("type = %q", ch.Type)
+	}
+	if ch.Context != "checks/commit-format" {
+		t.Fatalf("context = %q", ch.Context)
+	}
+	if ch.SuccessDescription != "ok commits" || ch.FailureDescription != "bad commits" {
+		t.Fatalf("descriptions = %q / %q", ch.SuccessDescription, ch.FailureDescription)
+	}
+	if ch.ConventionalCommits == nil {
+		t.Fatal("conventional settings missing")
+	}
+	if got := strings.Join(ch.ConventionalCommits.AllowedTypes, ","); got != "feature,deps" {
+		t.Fatalf("allowed types = %q", got)
+	}
+	if ch.ConventionalCommits.SkipMerge() {
+		t.Fatal("skip_merge_commits=false must be respected")
+	}
+	if ch.SkipMerge() {
+		t.Fatal("rule SkipMerge must delegate to settings")
+	}
+}
+
+func TestLoad_ConventionalCommitsDefaults(t *testing.T) {
+	cfgContent := `
+jenkins:
+  base_url: "https://jenkins.example.com"
+gitea:
+  base_url: "https://gitea.example.com"
+  token: "secret"
+repositories:
+  - name: "org/repo"
+    job_pattern: "^build$"
+    checks:
+      - name: commit-format
+        type: conventional_commits
+        target_branches:
+          - ".*"
+        conventional_commits: {}
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(cfgContent), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	ch := cfg.Repositories[0].Checks[0]
+	if len(ch.ConventionalCommits.AllowedTypes) != len(conventional.DefaultAllowedTypes) {
+		t.Fatalf("allowed types = %+v", ch.ConventionalCommits.AllowedTypes)
+	}
+	for i, typ := range conventional.DefaultAllowedTypes {
+		if ch.ConventionalCommits.AllowedTypes[i] != typ {
+			t.Fatalf("default allowed_types[%d] = %q, want %q", i, ch.ConventionalCommits.AllowedTypes[i], typ)
+		}
+	}
+	if !ch.ConventionalCommits.SkipMerge() {
+		t.Fatal("skip merge must default to true")
+	}
+	if ch.SuccessDescription == "" || ch.FailureDescription == "" {
+		t.Fatal("expected non-empty default descriptions")
+	}
+}
+
+func TestValidate_ConventionalCommitsMissingSpec(t *testing.T) {
+	cfg := checkConfig(config.CheckRule{
+		Name:           "commit-format",
+		Type:           config.CheckTypeConventionalCommits,
+		TargetBranches: []string{".*"},
+	})
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "conventional_commits settings are required") {
+		t.Fatalf("expected missing settings error, got %v", err)
+	}
+}
+
+func TestValidate_ConventionalCommitsEmptyAllowedType(t *testing.T) {
+	cfg := checkConfig(config.CheckRule{
+		Name:           "commit-format",
+		Type:           config.CheckTypeConventionalCommits,
+		TargetBranches: []string{".*"},
+		ConventionalCommits: &config.ConventionalCommitsCheck{
+			AllowedTypes: []string{"feat", "  "},
+		},
+	})
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "allowed_types[1]") {
+		t.Fatalf("expected empty allowed type error, got %v", err)
+	}
+}
+
+func TestValidate_ConventionalCommitsForeignSpecs(t *testing.T) {
+	fileRule := config.CheckRule{
+		Name:           "files",
+		Type:           config.CheckTypeFileBlacklist,
+		TargetBranches: []string{".*"},
+		FileBlacklist:  &config.FileBlacklistCheck{Patterns: []string{"go.sum"}},
+		ConventionalCommits: &config.ConventionalCommitsCheck{
+			AllowedTypes: []string{"feat"},
+		},
+	}
+	err := checkConfig(fileRule).Validate()
+	if err == nil || !strings.Contains(err.Error(), "conventional_commits settings do not belong") {
+		t.Fatalf("expected foreign conventional settings error, got %v", err)
+	}
+
+	convRule := config.CheckRule{
+		Name:           "commits",
+		Type:           config.CheckTypeConventionalCommits,
+		TargetBranches: []string{".*"},
+		FileBlacklist:  &config.FileBlacklistCheck{Patterns: []string{"go.sum"}},
+		ConventionalCommits: &config.ConventionalCommitsCheck{
+			AllowedTypes: []string{"feat"},
+		},
+	}
+	err = checkConfig(convRule).Validate()
+	if err == nil || !strings.Contains(err.Error(), "file_blacklist settings do not belong") {
+		t.Fatalf("expected foreign file_blacklist settings error, got %v", err)
+	}
+}
+
+func TestConventionalCommitsCheck_Helpers(t *testing.T) {
+	var nilCheck *config.ConventionalCommitsCheck
+	if !nilCheck.SkipMerge() {
+		t.Fatal("nil check must skip merge by default")
+	}
+	if set := nilCheck.AllowedTypeSet(); len(set) != len(conventional.DefaultAllowedTypes) {
+		t.Fatalf("nil check allowed set = %v", set)
+	}
+
+	empty := &config.ConventionalCommitsCheck{}
+	if !empty.SkipMerge() {
+		t.Fatal("unset skip_merge_commits must default to true")
+	}
+	if set := empty.AllowedTypeSet(); len(set) != len(conventional.DefaultAllowedTypes) {
+		t.Fatalf("empty check allowed set = %v", set)
+	}
+
+	no := false
+	custom := &config.ConventionalCommitsCheck{
+		AllowedTypes:     []string{"Feat", " custom "},
+		SkipMergeCommits: &no,
+	}
+	if custom.SkipMerge() {
+		t.Fatal("explicit false must disable skipping")
+	}
+	set := custom.AllowedTypeSet()
+	if _, ok := set["feat"]; !ok {
+		t.Fatalf("allowed set missing feat: %v", set)
+	}
+	if _, ok := set["custom"]; !ok {
+		t.Fatalf("allowed set missing custom: %v", set)
+	}
+	if len(set) != 2 {
+		t.Fatalf("allowed set = %v", set)
+	}
+
+	yes := true
+	custom.SkipMergeCommits = &yes
+	if !custom.SkipMerge() {
+		t.Fatal("explicit true must enable skipping")
+	}
+
+	fileRule := config.CheckRule{Type: config.CheckTypeFileBlacklist}
+	if !fileRule.SkipMerge() {
+		t.Fatal("non-conventional rule SkipMerge fallback must be true")
+	}
+	if set := fileRule.AllowedTypeSet(); len(set) != len(conventional.DefaultAllowedTypes) {
+		t.Fatalf("non-conventional rule allowed set = %v", set)
+	}
+	custom.SkipMergeCommits = &no
+	convRule := config.CheckRule{ConventionalCommits: custom}
+	if convRule.SkipMerge() {
+		t.Fatal("rule must delegate SkipMerge")
+	}
+	if set := convRule.AllowedTypeSet(); len(set) != 2 {
+		t.Fatalf("rule allowed set = %v", set)
+	}
 }

@@ -39,13 +39,17 @@
 
 | Тип | Тест-кейс | Тест |
 |-----|-----------|------|
-| Основной | Пример конфига загружается, проверка `file_blacklist` матчит `main` | `TestLoad_ExampleConfig` |
+| Основной | Пример конфига загружается, проверки `file_blacklist` и `conventional_commits` матчат ветки; типы и пропуск merge по умолчанию | `TestLoad_ExampleConfig` |
 | Основной | YAML с checks — дефолтные context и описания, ветки совпадают | `TestLoad_Checks` |
 | Негативный | Нет name / дубликат name / неизвестный type / нет target_branches / битый regex / дубликат context | `TestValidate_ChecksMissingName`, `TestValidate_ChecksDuplicateName`, `TestValidate_ChecksUnknownType`, `TestValidate_ChecksMissingTargetBranches`, `TestValidate_ChecksInvalidTargetBranch`, `TestValidate_ChecksDuplicateContext` |
 | Негативный | Нет блока `file_blacklist`, пустые patterns, абсолютный путь, чужой блок настроек | `TestValidate_ChecksFileBlacklistMissing`, `TestValidate_ChecksFileBlacklistEmptyPatterns`, `TestValidate_ChecksFileBlacklistInvalidPattern`, `TestValidate_ChecksForeignSpec` |
 | Граничный | `MatchesTargetBranch` до `Validate` — false | `TestCheckRule_MatchesTargetBranchWithoutValidate` |
 | Граничный | У репозитория нет поля `checks` | `TestValidate_RepositoryWithoutChecks` |
 | Граничный | Одинаковые name и context в разных репозиториях допустимы | `TestValidate_ChecksSameNameDifferentRepos` |
+| Основной | YAML `conventional_commits`: нормализация `allowed_types`, `skip_merge_commits: false`, свои описания | `TestLoad_ConventionalCommitsCheck` |
+| Основной | `conventional_commits: {}` — стандартные типы, пропуск merge true, дефолтные описания | `TestLoad_ConventionalCommitsDefaults` |
+| Негативный | Нет блока `conventional_commits`, пустой элемент `allowed_types`, чужой блок настроек | `TestValidate_ConventionalCommitsMissingSpec`, `TestValidate_ConventionalCommitsEmptyAllowedType`, `TestValidate_ConventionalCommitsForeignSpecs` |
+| Граничный | `SkipMerge` и `AllowedTypeSet` без `Validate`, nil-настройки и явные значения | `TestConventionalCommitsCheck_Helpers` |
 
 ### GetRepositoryRule
 
@@ -131,7 +135,7 @@
 
 ### Applicable и Evaluate
 
-**Назначение:** отобрать правила по целевой ветке и оценить `file_blacklist`.
+**Назначение:** отобрать правила по целевой ветке и оценить `file_blacklist` и `conventional_commits`.
 
 | Тип | Тест-кейс | Тест |
 |-----|-----------|------|
@@ -141,6 +145,39 @@
 | Основной | Учитывается `previous_filename` | `TestEvaluateFileBlacklist_PreviousFilename` |
 | Граничный | Длинное описание обрезается до 255 байт без разрыва UTF-8 | `TestEvaluateFileBlacklist_TruncatesDescription`, `TestEvaluateFileBlacklist_TruncatesOnRuneBoundary` |
 | Негативный | Неизвестный тип и пустые настройки | `TestEvaluate_UnknownType`, `TestEvaluate_MissingSpec` |
+
+### Evaluate conventional_commits
+
+**Назначение:** проверить коммиты PR на Conventional Commits и сформировать описание статуса.
+
+| Тип | Тест-кейс | Тест |
+|-----|-----------|------|
+| Основной | Валидные коммиты → success, пустой список → success | `TestEvaluateConventionalCommits_Success`, `TestEvaluateConventionalCommits_EmptyCommits` |
+| Основной | Невалидные коммиты → failure со списком `shortSHA: subject` | `TestEvaluateConventionalCommits_Failure` |
+| Граничный | Merge/Revert пропускаются по умолчанию; при `skip_merge_commits: false` — failure | `TestEvaluateConventionalCommits_SkipsMergeAndRevertByDefault`, `TestEvaluateConventionalCommits_DoesNotSkipWhenDisabled` |
+| Граничный | Свои `allowed_types` и типы по умолчанию при пустом списке | `TestEvaluateConventionalCommits_CustomAllowedTypes`, `TestEvaluateConventionalCommits_DefaultTypesWhenSpecEmpty` |
+| Негативный | Нет настроек `conventional_commits` или не передан аргумент commits → ошибка | `TestEvaluateConventionalCommits_MissingSettings`, `TestEvaluateConventionalCommits_MissingCommitsArgument` |
+| Граничный | Длинное описание обрезается до 255 байт без разрыва UTF-8 | `TestEvaluateConventionalCommits_TruncatesDescription` |
+| Граничный | Форматирование SHA/subject: короткий/длинный SHA, нет subject/SHA, пустое сообщение | `TestEvaluateConventionalCommits_InvalidCommitFormatting` |
+| Граничный | Правило `file_blacklist` игнорирует необязательные commits | `TestEvaluate_FileRuleIgnoresOptionalCommits` |
+
+---
+
+## internal/conventional
+
+### ValidateSubject, FirstLine, TypeSet
+
+**Назначение:** проверить заголовок коммита по Conventional Commits 1.0.0, вернуть `Result` с причиной, поддержать пропуск Merge/Revert и наборы допустимых типов.
+
+| Тип | Тест-кейс | Тест |
+|-----|-----------|------|
+| Основной | Все стандартные типы, scope, `!`, регистр типа, Unicode, тело после первой строки, CRLF/CR | `TestValidateSubject_Valid` |
+| Негативный | Пустой заголовок, неверные двоеточие/пробел/scope/`!`, неизвестный тип, пустые `allowed_types` | `TestValidateSubject_Invalid`, `TestValidateSubject_EmptyAllowedTypesRejectsEverything` |
+| Основной | Свои типы и нормализация регистра/пробелов | `TestValidateSubject_CustomAllowedTypes`, `TestTypeSet_Normalizes` |
+| Граничный | `Merge ...`/`Revert ...` пропускаются только при `skipMerge=true`; `Merge:`/`Revert:` проверяются как обычные типы | `TestValidateSubject_SkipMergeAndRevert`, `TestValidateSubject_MergeAndRevertNotSkippedWhenNotGitPrefix`, `TestValidateSubject_DefaultRevertType` |
+| Основной | Стандартный список типов и множество по умолчанию | `TestDefaultAllowedTypes` |
+| Граничный | Первая строка для LF/CRLF/CR/пустой строки | `TestFirstLine` |
+| Основной | Несколько невалидных сообщений | `TestValidateSubject_MultipleInvalid` |
 
 ---
 
@@ -200,6 +237,14 @@
 | Граничный | Пустой head SHA — статус не публикуется | `TestProcessor_FileBlacklistMissingSHA` |
 | Негативный | Ошибка публикации статуса — без паники | `TestProcessor_FileBlacklistStatusPostError` |
 | Граничный | Проверки другого репозитория не выполняются | `TestProcessor_FileBlacklistSkipsOtherRepository` |
+| Основной | `conventional_commits`: валидные коммиты → success; запросы файлов нет | `TestProcessor_ConventionalCommitsSuccess` |
+| Основной | Невалидные коммиты → failure с `shortSHA: subject` | `TestProcessor_ConventionalCommitsFailure` |
+| Граничный | Merge/Revert пропускаются по умолчанию и проверяются при `skip_merge_commits: false` | `TestProcessor_ConventionalCommitsSkipsMergeByDefault`, `TestProcessor_ConventionalCommitsSkipMergeDisabled` |
+| Граничный | Свои `allowed_types` | `TestProcessor_ConventionalCommitsCustomAllowedTypes` |
+| Негативный | Ошибка списка коммитов → status error | `TestProcessor_ConventionalCommitsListError` |
+| Основной | Смешанные правила `file_blacklist` + `conventional_commits` публикуют два статуса | `TestProcessor_MixedChecksBothRun` |
+| Граничный | Ошибка файлов не блокирует conventional; ошибка коммитов не блокирует file_blacklist | `TestProcessor_MixedChecksFileListErrorDoesNotBlockConventional`, `TestProcessor_MixedChecksCommitListErrorDoesNotBlockFile` |
+| Граничный | Ветка не совпала / пустой head SHA / `closed` — коммиты не запрашиваются, статусов нет | `TestProcessor_ConventionalCommitsSkipsUnmatchedBranch`, `TestProcessor_ConventionalCommitsMissingSHA`, `TestProcessor_ConventionalCommitsIgnoresClosed` |
 
 ### executeTemplate
 
@@ -325,6 +370,18 @@
 | Негативный | Нет заголовков пагинации / `X-Page` не совпал с запросом | `TestListPullRequestFiles_MissingPaginationHeaders`, `TestListPullRequestFiles_PageMismatch` |
 | Негативный | 404 / невалидный JSON / сеть / неверное имя репозитория / больше 200 страниц | `TestListPullRequestFiles_ServerError`, `TestListPullRequestFiles_InvalidJSON`, `TestListPullRequestFiles_DoFails`, `TestListPullRequestFiles_InvalidRepoName`, `TestListPullRequestFiles_TooManyPages` |
 
+### ListPullRequestCommits
+
+**Назначение:** GET `/repos/{owner}/{repo}/pulls/{index}/commits` постранично (заголовки `X-HasMore`/`X-Page`/`X-PageCount` или fallback по размеру страницы), декодирует `sha` и `commit.message`.
+
+| Тип | Тест-кейс | Тест |
+|-----|-----------|------|
+| Основной | Две страницы по заголовкам, путь/метод/токен/limit, многострочное сообщение | `TestListPullRequestCommits_PaginationWithHeaders` |
+| Граничный | Без заголовков: полная страница → следующая, короткая/пустая → остановка | `TestListPullRequestCommits_FallbackPaginationWithoutHeaders`, `TestListPullRequestCommits_FullPageThenEmptyWithoutHeaders` |
+| Граничный | Заголовки: полная страница без следующей, короткая со следующей, пустой список | `TestListPullRequestCommits_FullPageWithoutMoreHeader`, `TestListPullRequestCommits_ShortPageWithMoreHeaderRequestsNextPage`, `TestListPullRequestCommits_Empty` |
+| Негативный | Битые/частичные заголовки и несовпадение X-Page | `TestListPullRequestCommits_MalformedHeaders` |
+| Негативный | Больше 200 страниц / 404 / невалидный JSON / неверный repo / сеть / ошибка чтения тела / ошибка создания запроса | `TestListPullRequestCommits_TooManyPages`, `TestListPullRequestCommits_ServerError`, `TestListPullRequestCommits_InvalidJSON`, `TestListPullRequestCommits_InvalidRepoName`, `TestListPullRequestCommits_DoFails`, `TestListPullRequestCommits_ReadBodyFails`, `TestListPullRequestCommits_RequestCreationFails` |
+
 ### CreateCommitStatus
 
 **Назначение:** POST `/repos/{owner}/{repo}/statuses/{sha}`.
@@ -374,11 +431,12 @@
 | Пакет | Файл тестов |
 |-------|-------------|
 | internal/config | config_test.go |
-| internal/checks | checks_test.go, glob_test.go |
+| internal/checks | checks_test.go, conventional_test.go, glob_test.go |
+| internal/conventional | validate_test.go |
 | internal/server | server_test.go |
-| internal/processor | processor_test.go, checks_test.go |
+| internal/processor | processor_test.go, checks_test.go, conventional_checks_test.go |
 | internal/jenkins | client_test.go |
-| internal/gitea | client_test.go |
+| internal/gitea | client_test.go, commits_test.go |
 | pkg/webhook | types_test.go |
 
 При добавлении новой функции: дополнить этот тест-план и добавить соответствующие тесты в указанные файлы.

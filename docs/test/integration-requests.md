@@ -182,6 +182,33 @@ Authorization: token your_access_token
 
 Клиент запрашивает следующую страницу, пока `X-HasMore` равен `true` и `X-Page` меньше `X-PageCount`. Полная страница при `X-HasMore: false` считается последней. Если страниц больше 200, запрос завершается ошибкой.
 
+### Список коммитов pull request (ListPullRequestCommits)
+
+**Запрос:**
+
+```http
+GET /repos/{owner}/{repo}/pulls/{index}/commits?page=1&limit=50&files=false&verification=false HTTP/1.1
+Host: gitea.example.com
+Authorization: token your_access_token
+```
+
+Пример: `GET https://gitea.example.com/api/v1/repos/myorg/myrepo/pulls/5/commits?page=1&limit=50&files=false&verification=false`
+
+**Пример ответа (200 OK):**
+
+```json
+[
+  {
+    "sha": "1234567890abcdef",
+    "commit": {
+      "message": "feat: add feature\n\nBody text"
+    }
+  }
+]
+```
+
+Клиент запрашивает следующую страницу, пока заголовок `X-HasMore` равен `true` и `X-Page` меньше `X-PageCount`. Если заголовки пагинации не возвращаются, признаком следующей страницы считается полная страница размером `limit` (50). Если страниц больше 200, запрос завершается ошибкой. Для проверки `conventional_commits` используется первая строка `commit.message`; Git-коммиты `Merge ...`/`Revert ...` по умолчанию пропускаются.
+
 ### Статус коммита (CreateCommitStatus)
 
 **Запрос:**
@@ -195,7 +222,7 @@ Authorization: token your_access_token
 {"state":"failure","context":"checks/forbidden-files","description":"Изменены файлы из чёрного списка: go.sum"}
 ```
 
-`sha` — `pull_request.head.sha`. `state`: `success`, если файлы из чёрного списка не изменены; `failure`, если изменён хотя бы один; `error`, если список файлов получить не удалось.
+`sha` — `pull_request.head.sha`. `state`: для `file_blacklist` — `success`, если файлы из чёрного списка не изменены, `failure`, если изменён хотя бы один; для `conventional_commits` — `success`, если все проверяемые коммиты соответствуют формату, `failure`, если есть нарушения; `error`, если список файлов или коммитов получить не удалось.
 
 **Пример ответа (201 Created):** объект статуса с теми же `state`, `context` и `description`.
 

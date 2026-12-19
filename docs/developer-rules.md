@@ -43,7 +43,7 @@ Workflow: [.github/workflows/ci.yml](../.github/workflows/ci.yml).
 - **Интеграционные тесты:** тесты с build tag `integration` в `internal/jenkins/integration_test.go` и `internal/gitea/integration_test.go`. Запуск: `make test-integration`. Без переменных окружения (JENKINS_BASE_URL, GITEA_BASE_URL, GITEA_TOKEN) тесты пропускаются (skip). Примеры запросов и условия запуска: [docs/test/integration-requests.md](test/integration-requests.md).
 - **Документация по тестам:** вся в поддиректории [docs/test/](test/): оглавление — [test/README.md](test/README.md); тест-планы по функциям — [test/test-plans.md](test/test-plans.md).
 
-Файлы тестов: `internal/config/config_test.go`, `internal/server/server_test.go`, `internal/processor/processor_test.go`, `internal/jenkins/client_test.go`, `internal/gitea/client_test.go`, `pkg/webhook/types_test.go`.
+Файлы тестов: `internal/config/config_test.go`, `internal/server/server_test.go`, `internal/processor/processor_test.go`, `internal/processor/checks_test.go`, `internal/processor/conventional_checks_test.go`, `internal/checks/checks_test.go`, `internal/checks/conventional_test.go`, `internal/checks/glob_test.go`, `internal/conventional/validate_test.go`, `internal/jenkins/client_test.go`, `internal/gitea/client_test.go`, `internal/gitea/commits_test.go`, `pkg/webhook/types_test.go`.
 
 ## Релизы и артефакты
 
