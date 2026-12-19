@@ -73,6 +73,9 @@ func TestEvaluateConventionalCommits_Failure(t *testing.T) {
 	if outcome.Description != want {
 		t.Fatalf("description = %q, want %q", outcome.Description, want)
 	}
+	if len(outcome.Details) != 2 || outcome.Details[0] != "abc1234: wip: not allowed type" || outcome.Details[1] != "def5678: bad subject" {
+		t.Fatalf("details = %+v", outcome.Details)
+	}
 }
 
 func TestEvaluateConventionalCommits_SkipsMergeAndRevertByDefault(t *testing.T) {
@@ -191,6 +194,9 @@ func TestEvaluateConventionalCommits_TruncatesDescription(t *testing.T) {
 	if !utf8.ValidString(outcome.Description) || !strings.HasSuffix(outcome.Description, "…") {
 		t.Fatalf("description = %q", outcome.Description)
 	}
+	if len(outcome.Details) != 20 {
+		t.Fatalf("details len = %d, want 20 (must not be truncated)", len(outcome.Details))
+	}
 }
 
 func TestEvaluateConventionalCommits_InvalidCommitFormatting(t *testing.T) {
@@ -237,6 +243,10 @@ func TestEvaluateConventionalCommits_InvalidCommitFormatting(t *testing.T) {
 			}
 			if outcome.Description != tt.want {
 				t.Fatalf("description = %q, want %q", outcome.Description, tt.want)
+			}
+			wantDetail := strings.TrimPrefix(tt.want, "bad commits: ")
+			if len(outcome.Details) != 1 || outcome.Details[0] != wantDetail {
+				t.Fatalf("details = %+v, want [%q]", outcome.Details, wantDetail)
 			}
 		})
 	}

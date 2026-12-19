@@ -48,8 +48,8 @@ sequenceDiagram
 ```
 
 **Вход**: HTTP POST на `/webhook` с телом — JSON события Gitea `pull_request`.  
-**Обработка**: событие в очередь → воркер ищет правило по `repository.full_name` → выполняет проверки из `repositories[].checks`, если целевая ветка `pull_request.base.ref` совпала и действие `opened`, `synchronized` или `reopened`, и публикует статус коммита на `pull_request.head.sha` → только для `opened` шаблон `job_pattern` → опрос Jenkins → комментарий в Gitea. Для `file_blacklist` запрашиваются файлы PR, для `conventional_commits` — коммиты PR; лишние запросы не выполняются. Репозиторий без поля `checks` проверяется только через Jenkins при создании pull request.  
-**Выход**: статус коммита в Gitea (`success`/`failure` по итогу проверки: для `file_blacklist` — изменены ли файлы из чёрного списка, для `conventional_commits` — все ли проверяемые коммиты соответствуют формату; `error` при ошибке получения файлов или коммитов) и, для настроенных репозиториев, комментарий в PR.
+**Обработка**: событие в очередь → воркер ищет правило по `repository.full_name` → выполняет проверки из `repositories[].checks`, если целевая ветка `pull_request.base.ref` совпала и действие `opened`, `synchronized` или `reopened`, и публикует статус коммита на `pull_request.head.sha` → только для `opened` шаблон `job_pattern` → опрос Jenkins → комментарий в Gitea. Для `file_blacklist` запрашиваются файлы PR, для `conventional_commits` — коммиты PR; лишние запросы не выполняются. При неуспехе `conventional_commits` дополнительно публикуется комментарий в PR с полным списком невалидных коммитов. Репозиторий без поля `checks` проверяется только через Jenkins при создании pull request.  
+**Выход**: статус коммита в Gitea (`success`/`failure` по итогу проверки: для `file_blacklist` — изменены ли файлы из чёрного списка, для `conventional_commits` — все ли проверяемые коммиты соответствуют формату; `error` при ошибке получения файлов или коммитов), комментарий в PR при неуспехе `conventional_commits` и, для настроенных репозиториев, комментарий Jenkins при создании PR.
 
 ## Пакеты / модули
 

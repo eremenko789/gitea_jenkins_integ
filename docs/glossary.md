@@ -16,7 +16,7 @@
 
 - **Чёрный список файлов (file blacklist)** — набор glob-шаблонов `file_blacklist.patterns`. Если pull request меняет хотя бы один подходящий путь, статус коммита — `failure`. Если таких путей нет — `success`. Учитываются `filename` и `previous_filename`.
 
-- **Conventional Commits (conventional_commits)** — проверка заголовков всех коммитов pull request на формат `<type>[scope][!]: <description>` по Conventional Commits 1.0.0. Настройки: `allowed_types` (пусто — стандартные `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`) и `skip_merge_commits` (по умолчанию `true` — пропускать сгенерированные Git `Merge ...`/`Revert ...`). При нарушении статус `failure`, в описание добавляются `shortSHA: subject` невалидных коммитов; при ошибке получения коммитов — `error`.
+- **Conventional Commits (conventional_commits)** — проверка заголовков всех коммитов pull request на формат `<type>[scope][!]: <description>` по Conventional Commits 1.0.0. Настройки: `allowed_types` (пусто — стандартные `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`) и `skip_merge_commits` (по умолчанию `true` — пропускать сгенерированные Git `Merge ...`/`Revert ...`). При нарушении статус `failure`, в описание добавляются `shortSHA: subject` невалидных коммитов, а в PR публикуется отдельный комментарий с полным списком нарушений; при ошибке получения коммитов — `error` без комментария о нарушениях.
 
 - **Статус коммита (commit status)** — состояние проверки на SHA `pull_request.head.sha`, которое Gitea показывает на pull request. Публикуется вызовом `POST /repos/{owner}/{repo}/statuses/{sha}`. Разные проверки различаются полем `context`.
 

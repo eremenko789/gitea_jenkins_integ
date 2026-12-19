@@ -2,11 +2,13 @@ package processor_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/example/gitea-jenkins-webhook/internal/config"
 	"github.com/example/gitea-jenkins-webhook/internal/gitea"
+	"github.com/example/gitea-jenkins-webhook/internal/jenkins"
 	"github.com/example/gitea-jenkins-webhook/internal/processor"
 )
 
@@ -72,7 +74,7 @@ func TestProcessor_ConventionalCommitsFailure(t *testing.T) {
 		prCommit("abcdef1234567890", "wip: not allowed\n\nBody"),
 		prCommit("9999999cccccccc", "bad subject"),
 	}}
-	gc.wg.Add(1)
+	gc.wg.Add(2)
 	proc := processor.New(cfg, stubJenkins{}, gc, nil)
 	proc.Start()
 	defer proc.Stop()
@@ -94,6 +96,24 @@ func TestProcessor_ConventionalCommitsFailure(t *testing.T) {
 	want := "commits bad: abcdef1: wip: not allowed; 9999999: bad subject"
 	if got.Description != want {
 		t.Fatalf("description = %q, want %q", got.Description, want)
+	}
+	if len(gc.comments) != 1 {
+		t.Fatalf("comments = %+v, want conventional failure comment", gc.comments)
+	}
+	comment := gc.comments[0]
+	for _, part := range []string{
+		"Проверка Conventional Commits не пройдена",
+		"`checks/commits`",
+		"commits bad",
+		"- abcdef1: wip: not allowed",
+		"- 9999999: bad subject",
+	} {
+		if !strings.Contains(comment, part) {
+			t.Fatalf("comment %q does not contain %q", comment, part)
+		}
+	}
+	if strings.Contains(comment, "1111111") {
+		t.Fatalf("valid commit must not be in failure comment: %q", comment)
 	}
 }
 
@@ -127,7 +147,7 @@ func TestProcessor_ConventionalCommitsSkipMergeDisabled(t *testing.T) {
 	gc := &recordingGitea{commits: []gitea.PullRequestCommit{
 		prCommit("abcdef1", "Merge branch 'feature' into main"),
 	}}
-	gc.wg.Add(1)
+	gc.wg.Add(2)
 	proc := processor.New(cfg, stubJenkins{}, gc, nil)
 	proc.Start()
 	defer proc.Stop()
@@ -145,6 +165,9 @@ func TestProcessor_ConventionalCommitsSkipMergeDisabled(t *testing.T) {
 	if got := gc.statuses[0].status.Description; got != "commits bad: abcdef1: Merge branch 'feature' into main" {
 		t.Fatalf("description = %q", got)
 	}
+	if len(gc.comments) != 1 || !strings.Contains(gc.comments[0], "- abcdef1: Merge branch 'feature' into main") {
+		t.Fatalf("comments = %+v", gc.comments)
+	}
 }
 
 func TestProcessor_ConventionalCommitsCustomAllowedTypes(t *testing.T) {
@@ -153,7 +176,7 @@ func TestProcessor_ConventionalCommitsCustomAllowedTypes(t *testing.T) {
 		prCommit("1111111", "deps: bump module"),
 		prCommit("2222222", "feat: not allowed"),
 	}}
-	gc.wg.Add(1)
+	gc.wg.Add(2)
 	proc := processor.New(cfg, stubJenkins{}, gc, nil)
 	proc.Start()
 	defer proc.Stop()
@@ -170,6 +193,9 @@ func TestProcessor_ConventionalCommitsCustomAllowedTypes(t *testing.T) {
 	}
 	if got := gc.statuses[0].status.Description; got != "commits bad: 2222222: feat: not allowed" {
 		t.Fatalf("description = %q", got)
+	}
+	if len(gc.comments) != 1 || !strings.Contains(gc.comments[0], "- 2222222: feat: not allowed") {
+		t.Fatalf("comments = %+v", gc.comments)
 	}
 }
 
@@ -196,6 +222,9 @@ func TestProcessor_ConventionalCommitsListError(t *testing.T) {
 	}
 	if gc.commitCalls != 1 {
 		t.Fatalf("commitCalls = %d", gc.commitCalls)
+	}
+	if len(gc.comments) != 0 {
+		t.Fatalf("infrastructure error must not post failure comment, got %+v", gc.comments)
 	}
 }
 
@@ -359,5 +388,98 @@ func TestProcessor_ConventionalCommitsIgnoresClosed(t *testing.T) {
 	defer gc.mu.Unlock()
 	if gc.commitCalls != 0 || len(gc.statuses) != 0 {
 		t.Fatalf("closed action must skip check, commitCalls = %d, statuses = %+v", gc.commitCalls, gc.statuses)
+	}
+}
+
+func TestProcessor_MixedChecksConventionalFailureCommentsOnce(t *testing.T) {
+	cfg := blacklistConfig(t, nil,
+		fileRule("forbidden", "checks/forbidden", []string{"^main$"}, []string{"go.sum"}),
+		conventionalRule("commits", "checks/commits", []string{"^main$"}, nil, nil),
+	)
+	gc := &recordingGitea{
+		files:   []gitea.PullRequestFile{{Filename: "main.go", Status: "modified"}},
+		commits: []gitea.PullRequestCommit{prCommit("abcdef1", "bad subject")},
+	}
+	gc.wg.Add(3) // два статуса + комментарий к ПР
+	proc := processor.New(cfg, stubJenkins{}, gc, nil)
+	proc.Start()
+	defer proc.Stop()
+
+	if err := proc.Enqueue(prEvent("synchronized", "main", "headsha")); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	waitWithTimeout(t, &gc.wg, 2*time.Second)
+
+	gc.mu.Lock()
+	defer gc.mu.Unlock()
+	if len(gc.statuses) != 2 {
+		t.Fatalf("statuses = %+v", gc.statuses)
+	}
+	if len(gc.comments) != 1 || !strings.Contains(gc.comments[0], "- abcdef1: bad subject") {
+		t.Fatalf("comments = %+v, want single conventional failure comment", gc.comments)
+	}
+}
+
+func TestProcessor_ConventionalCommitsFailureCommentKeepsJenkinsComment(t *testing.T) {
+	cfg := blacklistConfig(t,
+		[]config.RepositoryRule{{Name: "org/repo", JobPattern: "^job-{{ .Number }}$", SuccessCommentTemplate: "job ok"}},
+		conventionalRule("commits", "checks/commits", []string{"^main$"}, nil, nil),
+	)
+	gc := &recordingGitea{commits: []gitea.PullRequestCommit{prCommit("abcdef1", "bad subject")}}
+	gc.wg.Add(3) // статус + комментарий проверки + Jenkins-комментарий
+	proc := processor.New(cfg, stubJenkins{job: &jenkins.Job{Name: "job-12", URL: "https://j/job-12"}}, gc, nil)
+	proc.Start()
+	defer proc.Stop()
+
+	if err := proc.Enqueue(prEvent("opened", "main", "headsha")); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	waitWithTimeout(t, &gc.wg, 2*time.Second)
+
+	gc.mu.Lock()
+	defer gc.mu.Unlock()
+	if len(gc.statuses) != 1 || gc.statuses[0].status.State != "failure" {
+		t.Fatalf("statuses = %+v", gc.statuses)
+	}
+	if len(gc.comments) != 2 {
+		t.Fatalf("comments = %+v, want conventional failure comment and Jenkins comment", gc.comments)
+	}
+	hasFailure, hasJenkins := false, false
+	for _, comment := range gc.comments {
+		if strings.Contains(comment, "- abcdef1: bad subject") {
+			hasFailure = true
+		}
+		if comment == "job ok" {
+			hasJenkins = true
+		}
+	}
+	if !hasFailure || !hasJenkins {
+		t.Fatalf("comments = %+v", gc.comments)
+	}
+}
+
+func TestProcessor_ConventionalCommitsFailureCommentErrorDoesNotPanic(t *testing.T) {
+	cfg := blacklistConfig(t, nil, conventionalRule("commits", "checks/commits", []string{"^main$"}, nil, nil))
+	gc := &recordingGitea{
+		commits:    []gitea.PullRequestCommit{prCommit("abcdef1", "bad subject")},
+		commentErr: errors.New("comments down"),
+	}
+	gc.wg.Add(2)
+	proc := processor.New(cfg, stubJenkins{}, gc, nil)
+	proc.Start()
+	defer proc.Stop()
+
+	if err := proc.Enqueue(prEvent("synchronized", "main", "headsha")); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	waitWithTimeout(t, &gc.wg, 2*time.Second)
+
+	gc.mu.Lock()
+	defer gc.mu.Unlock()
+	if len(gc.statuses) != 1 || gc.statuses[0].status.State != "failure" {
+		t.Fatalf("statuses = %+v", gc.statuses)
+	}
+	if len(gc.comments) != 1 {
+		t.Fatalf("comments = %+v", gc.comments)
 	}
 }

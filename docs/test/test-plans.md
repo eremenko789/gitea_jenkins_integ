@@ -153,7 +153,7 @@
 | Тип | Тест-кейс | Тест |
 |-----|-----------|------|
 | Основной | Валидные коммиты → success, пустой список → success | `TestEvaluateConventionalCommits_Success`, `TestEvaluateConventionalCommits_EmptyCommits` |
-| Основной | Невалидные коммиты → failure со списком `shortSHA: subject` | `TestEvaluateConventionalCommits_Failure` |
+| Основной | Невалидные коммиты → failure со списком `shortSHA: subject`; полный список в `Outcome.Details` | `TestEvaluateConventionalCommits_Failure` |
 | Граничный | Merge/Revert пропускаются по умолчанию; при `skip_merge_commits: false` — failure | `TestEvaluateConventionalCommits_SkipsMergeAndRevertByDefault`, `TestEvaluateConventionalCommits_DoesNotSkipWhenDisabled` |
 | Граничный | Свои `allowed_types` и типы по умолчанию при пустом списке | `TestEvaluateConventionalCommits_CustomAllowedTypes`, `TestEvaluateConventionalCommits_DefaultTypesWhenSpecEmpty` |
 | Негативный | Нет настроек `conventional_commits` или не передан аргумент commits → ошибка | `TestEvaluateConventionalCommits_MissingSettings`, `TestEvaluateConventionalCommits_MissingCommitsArgument` |
@@ -238,11 +238,14 @@
 | Негативный | Ошибка публикации статуса — без паники | `TestProcessor_FileBlacklistStatusPostError` |
 | Граничный | Проверки другого репозитория не выполняются | `TestProcessor_FileBlacklistSkipsOtherRepository` |
 | Основной | `conventional_commits`: валидные коммиты → success; запросы файлов нет | `TestProcessor_ConventionalCommitsSuccess` |
-| Основной | Невалидные коммиты → failure с `shortSHA: subject` | `TestProcessor_ConventionalCommitsFailure` |
-| Граничный | Merge/Revert пропускаются по умолчанию и проверяются при `skip_merge_commits: false` | `TestProcessor_ConventionalCommitsSkipsMergeByDefault`, `TestProcessor_ConventionalCommitsSkipMergeDisabled` |
-| Граничный | Свои `allowed_types` | `TestProcessor_ConventionalCommitsCustomAllowedTypes` |
-| Негативный | Ошибка списка коммитов → status error | `TestProcessor_ConventionalCommitsListError` |
+| Основной | Невалидные коммиты → failure с `shortSHA: subject` и комментарий в PR со списком нарушений | `TestProcessor_ConventionalCommitsFailure` |
+| Граничный | Merge/Revert пропускаются по умолчанию и проверяются при `skip_merge_commits: false` (с комментарием в PR) | `TestProcessor_ConventionalCommitsSkipsMergeByDefault`, `TestProcessor_ConventionalCommitsSkipMergeDisabled` |
+| Граничный | Свои `allowed_types` (невалидный коммит попадает в комментарий) | `TestProcessor_ConventionalCommitsCustomAllowedTypes` |
+| Негативный | Ошибка списка коммитов → status error без комментария о нарушениях | `TestProcessor_ConventionalCommitsListError` |
 | Основной | Смешанные правила `file_blacklist` + `conventional_commits` публикуют два статуса | `TestProcessor_MixedChecksBothRun` |
+| Основной | При падении только `conventional_commits` в смешанных правилах публикуется один комментарий в PR | `TestProcessor_MixedChecksConventionalFailureCommentsOnce` |
+| Основной | Комментарий о нарушениях не заменяет Jenkins-комментарий при `opened` | `TestProcessor_ConventionalCommitsFailureCommentKeepsJenkinsComment` |
+| Негативный | Ошибка публикации комментария в PR не мешает статусу и не паникует | `TestProcessor_ConventionalCommitsFailureCommentErrorDoesNotPanic` |
 | Граничный | Ошибка файлов не блокирует conventional; ошибка коммитов не блокирует file_blacklist | `TestProcessor_MixedChecksFileListErrorDoesNotBlockConventional`, `TestProcessor_MixedChecksCommitListErrorDoesNotBlockFile` |
 | Граничный | Ветка не совпала / пустой head SHA / `closed` — коммиты не запрашиваются, статусов нет | `TestProcessor_ConventionalCommitsSkipsUnmatchedBranch`, `TestProcessor_ConventionalCommitsMissingSHA`, `TestProcessor_ConventionalCommitsIgnoresClosed` |
 
