@@ -4,6 +4,8 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"regexp"
 	"strings"
@@ -36,35 +38,44 @@ func checkCommand() {
 	}
 
 	logger := setupLogger(*debugFlag)
+	os.Exit(runCheck(*configPath, logger, os.Stdout, os.Stderr))
+}
 
+// runCheck выполняет проверки команды check и возвращает код выхода.
+func runCheck(configPath string, logger *slog.Logger, stdout, stderr io.Writer) int {
 	result := &checkResult{}
 
-	fmt.Println("Checking configuration...")
-	fmt.Println()
+	fmt.Fprintln(stdout, "Checking configuration...")
+	fmt.Fprintln(stdout)
 
 	// Stage 1: Check if config file exists
-	if err := checkConfigFileExists(*configPath); err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR: Configuration file not found: %s\n", *configPath)
-		os.Exit(1)
+	if err := checkConfigFileExists(configPath); err != nil {
+		fmt.Fprintf(stderr, "ERROR: Configuration file not found: %s\n", configPath)
+		return 1
 	}
 
 	// Stage 2: Load and validate configuration
-	cfg, err := config.Load(*configPath)
+	cfg, err := config.Load(configPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR: Failed to load configuration: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "ERROR: Failed to load configuration: %v\n", err)
+		return 1
 	}
-	fmt.Println("✓ Configuration file loaded and validated")
+	fmt.Fprintln(stdout, "✓ Configuration file loaded and validated")
 	result.passed++
 
 	// Stage 3: Validate server configuration
 	if err := validateServerConfig(cfg); err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR: Server configuration invalid: %v\n", err)
+		fmt.Fprintf(stderr, "ERROR: Server configuration invalid: %v\n", err)
 		result.errors++
-		os.Exit(1)
+		return 1
 	}
-	fmt.Println("✓ Server configuration is valid")
+	fmt.Fprintln(stdout, "✓ Server configuration is valid")
 	result.passed++
+
+	if cfg.Server.WebhookSecret == "" {
+		fmt.Fprintln(stdout, "⚠ Warning: server.webhook_secret is not set; webhook signature verification is disabled")
+		result.warnings++
+	}
 
 	ctx := context.Background()
 
@@ -72,22 +83,22 @@ func checkCommand() {
 	jenkinsHTTPClient := config.NewHTTPClient(cfg.Jenkins.InsecureSkipVerify, 10*time.Second)
 	jClient := jenkins.NewClient(cfg.Jenkins.BaseURL, cfg.Jenkins.Username, cfg.Jenkins.APIToken, jenkinsHTTPClient, logger)
 	if err := jClient.CheckAccessibility(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "✗ Jenkins is not accessible at %s: %v\n", cfg.Jenkins.BaseURL, err)
+		fmt.Fprintf(stderr, "✗ Jenkins is not accessible at %s: %v\n", cfg.Jenkins.BaseURL, err)
 		result.errors++
-		os.Exit(1)
+		return 1
 	}
-	fmt.Printf("✓ Jenkins is accessible at %s\n", cfg.Jenkins.BaseURL)
+	fmt.Fprintf(stdout, "✓ Jenkins is accessible at %s\n", cfg.Jenkins.BaseURL)
 	result.passed++
 
 	// Stage 5: Check Gitea accessibility
 	giteaHTTPClient := config.NewHTTPClient(cfg.Gitea.InsecureSkipVerify, 10*time.Second)
 	gClient := gitea.NewClient(cfg.Gitea.BaseURL, cfg.Gitea.Token, giteaHTTPClient, logger)
 	if err := gClient.CheckAccessibility(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "✗ Gitea is not accessible at %s: %v\n", cfg.Gitea.BaseURL, err)
+		fmt.Fprintf(stderr, "✗ Gitea is not accessible at %s: %v\n", cfg.Gitea.BaseURL, err)
 		result.errors++
-		os.Exit(1)
+		return 1
 	}
-	fmt.Printf("✓ Gitea is accessible at %s\n", cfg.Gitea.BaseURL)
+	fmt.Fprintf(stdout, "✓ Gitea is accessible at %s\n", cfg.Gitea.BaseURL)
 	result.passed++
 
 	// Stage 6: Check Gitea repository access (optional)
@@ -96,37 +107,37 @@ func checkCommand() {
 		owner, repo, err := splitRepoName(firstRepo.Name)
 		if err == nil {
 			if err := gClient.GetRepository(ctx, owner, repo); err != nil {
-				fmt.Println("⚠ Warning: Could not verify repository access (this is not critical)")
+				fmt.Fprintln(stdout, "⚠ Warning: Could not verify repository access (this is not critical)")
 				result.warnings++
 			} else {
-				fmt.Println("✓ Gitea repository access verified")
+				fmt.Fprintln(stdout, "✓ Gitea repository access verified")
 				result.passed++
 			}
 		} else {
-			fmt.Println("⚠ Warning: Could not verify repository access (this is not critical)")
+			fmt.Fprintln(stdout, "⚠ Warning: Could not verify repository access (this is not critical)")
 			result.warnings++
 		}
 	} else {
-		fmt.Println("⚠ Warning: No repositories configured, skipping repository access check")
+		fmt.Fprintln(stdout, "⚠ Warning: No repositories configured, skipping repository access check")
 		result.warnings++
 	}
 
 	// Stage 7: Check repositories
-	fmt.Println()
-	fmt.Println("Checking repositories:")
+	fmt.Fprintln(stdout)
+	fmt.Fprintln(stdout, "Checking repositories:")
 	for _, repoRule := range cfg.Repositories {
-		fmt.Printf("  Repository: %s\n", repoRule.Name)
-		checkRepository(ctx, repoRule, jClient, gClient, result)
+		fmt.Fprintf(stdout, "  Repository: %s\n", repoRule.Name)
+		checkRepository(ctx, repoRule, jClient, gClient, result, stdout)
 	}
 
 	// Print summary
-	fmt.Println()
-	fmt.Printf("Summary: %d checks passed, %d errors, %d warnings\n", result.passed, result.errors, result.warnings)
+	fmt.Fprintln(stdout)
+	fmt.Fprintf(stdout, "Summary: %d checks passed, %d errors, %d warnings\n", result.passed, result.errors, result.warnings)
 
 	if result.errors > 0 {
-		os.Exit(1)
+		return 1
 	}
-	os.Exit(0)
+	return 0
 }
 
 // checkConfigFileExists проверяет существование файла конфигурации по указанному пути.
@@ -138,13 +149,10 @@ func checkConfigFileExists(path string) error {
 }
 
 // validateServerConfig проверяет корректность настроек сервера в конфигурации.
-// Проверяет наличие обязательных полей: listen_addr, webhook_secret, worker_pool_size, queue_size.
+// Проверяет наличие обязательных полей: listen_addr, worker_pool_size, queue_size.
 func validateServerConfig(cfg *config.Config) error {
 	if cfg.Server.ListenAddr == "" {
 		return fmt.Errorf("server.listen_addr must be provided")
-	}
-	if cfg.Server.WebhookSecret == "" {
-		return fmt.Errorf("server.webhook_secret must be provided")
 	}
 	if cfg.Server.WorkerPoolSize <= 0 {
 		return fmt.Errorf("server.worker_pool_size must be > 0")
@@ -160,59 +168,59 @@ func validateServerConfig(cfg *config.Config) error {
 // - существование корневой директории задач в Jenkins (если указана)
 // - наличие задач в корневой директории
 // - соответствие задач указанному шаблону
-func checkRepository(ctx context.Context, repoRule config.RepositoryRule, jClient *jenkins.Client, gClient *gitea.Client, result *checkResult) {
+func checkRepository(ctx context.Context, repoRule config.RepositoryRule, jClient *jenkins.Client, gClient *gitea.Client, result *checkResult, stdout io.Writer) {
 	// 7.1: Check repository exists in Gitea
 	owner, repo, err := splitRepoName(repoRule.Name)
 	if err != nil {
-		fmt.Printf("  ✗ Invalid repository name format: %s\n", repoRule.Name)
+		fmt.Fprintf(stdout, "  ✗ Invalid repository name format: %s\n", repoRule.Name)
 		result.errors++
 		return
 	}
 
 	if err := gClient.GetRepository(ctx, owner, repo); err != nil {
 		if strings.Contains(err.Error(), "not found") {
-			fmt.Printf("  ✗ Repository %s does not exist in Gitea\n", repoRule.Name)
+			fmt.Fprintf(stdout, "  ✗ Repository %s does not exist in Gitea\n", repoRule.Name)
 		} else if strings.Contains(err.Error(), "access denied") {
-			fmt.Printf("  ✗ No access to repository %s in Gitea\n", repoRule.Name)
+			fmt.Fprintf(stdout, "  ✗ No access to repository %s in Gitea\n", repoRule.Name)
 		} else {
-			fmt.Printf("  ✗ Failed to check repository %s: %v\n", repoRule.Name, err)
+			fmt.Fprintf(stdout, "  ✗ Failed to check repository %s: %v\n", repoRule.Name, err)
 		}
 		result.errors++
 		return
 	}
-	fmt.Printf("  ✓ Repository %s exists in Gitea\n", repoRule.Name)
+	fmt.Fprintf(stdout, "  ✓ Repository %s exists in Gitea\n", repoRule.Name)
 	result.passed++
 
 	// 7.2: Check job_root in Jenkins (if specified)
 	if repoRule.JobRoot != "" {
 		if err := jClient.CheckJobRootExists(ctx, repoRule.JobRoot); err != nil {
 			if strings.Contains(err.Error(), "not found") {
-				fmt.Printf("  ✗ Job root \"%s\" does not exist in Jenkins\n", repoRule.JobRoot)
+				fmt.Fprintf(stdout, "  ✗ Job root \"%s\" does not exist in Jenkins\n", repoRule.JobRoot)
 			} else if strings.Contains(err.Error(), "access denied") {
-				fmt.Printf("  ✗ No access to job root \"%s\" in Jenkins\n", repoRule.JobRoot)
+				fmt.Fprintf(stdout, "  ✗ No access to job root \"%s\" in Jenkins\n", repoRule.JobRoot)
 			} else {
-				fmt.Printf("  ✗ Failed to check job root \"%s\": %v\n", repoRule.JobRoot, err)
+				fmt.Fprintf(stdout, "  ✗ Failed to check job root \"%s\": %v\n", repoRule.JobRoot, err)
 			}
 			result.errors++
 			return
 		}
-		fmt.Printf("  ✓ Job root \"%s\" exists in Jenkins\n", repoRule.JobRoot)
+		fmt.Fprintf(stdout, "  ✓ Job root \"%s\" exists in Jenkins\n", repoRule.JobRoot)
 		result.passed++
 	}
 
 	// 7.3: Check for jobs in root
 	jobs, err := jClient.GetJobs(ctx, repoRule.JobRoot)
 	if err != nil {
-		fmt.Printf("  ✗ Failed to get jobs from root \"%s\": %v\n", getJobRootDisplay(repoRule.JobRoot), err)
+		fmt.Fprintf(stdout, "  ✗ Failed to get jobs from root \"%s\": %v\n", getJobRootDisplay(repoRule.JobRoot), err)
 		result.errors++
 		return
 	}
 
 	if len(jobs) == 0 {
-		fmt.Printf("  ⚠ No jobs found in root \"%s\"\n", getJobRootDisplay(repoRule.JobRoot))
+		fmt.Fprintf(stdout, "  ⚠ No jobs found in root \"%s\"\n", getJobRootDisplay(repoRule.JobRoot))
 		result.warnings++
 	} else {
-		fmt.Printf("  ✓ Found %d job(s) in root \"%s\"\n", len(jobs), getJobRootDisplay(repoRule.JobRoot))
+		fmt.Fprintf(stdout, "  ✓ Found %d job(s) in root \"%s\"\n", len(jobs), getJobRootDisplay(repoRule.JobRoot))
 		result.passed++
 	}
 
@@ -220,7 +228,7 @@ func checkRepository(ctx context.Context, repoRule config.RepositoryRule, jClien
 	if len(jobs) > 0 {
 		pattern, err := compileJobPattern(repoRule.JobPattern)
 		if err != nil {
-			fmt.Printf("  ✗ Invalid job pattern \"%s\": %v\n", repoRule.JobPattern, err)
+			fmt.Fprintf(stdout, "  ✗ Invalid job pattern \"%s\": %v\n", repoRule.JobPattern, err)
 			result.errors++
 			return
 		}
@@ -234,14 +242,14 @@ func checkRepository(ctx context.Context, repoRule config.RepositoryRule, jClien
 		}
 
 		if matched {
-			fmt.Printf("  ✓ Job pattern matches at least one job\n")
+			fmt.Fprintln(stdout, "  ✓ Job pattern matches at least one job")
 			result.passed++
 		} else {
-			fmt.Printf("  ✗ No jobs match pattern \"%s\"\n", repoRule.JobPattern)
+			fmt.Fprintf(stdout, "  ✗ No jobs match pattern \"%s\"\n", repoRule.JobPattern)
 			result.errors++
 		}
 	} else {
-		fmt.Printf("  ⚠ Warning: Could not verify job pattern (no jobs found)\n")
+		fmt.Fprintln(stdout, "  ⚠ Warning: Could not verify job pattern (no jobs found)")
 		result.warnings++
 	}
 }

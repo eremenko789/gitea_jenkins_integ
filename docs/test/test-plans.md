@@ -4,6 +4,31 @@
 
 ---
 
+## cmd/webhook-service
+
+### validateServerConfig
+
+**Назначение:** проверить обязательные настройки сервера (`listen_addr`, `worker_pool_size`, `queue_size`) и не отклонять пустой `webhook_secret`.
+
+| Тип | Тест-кейс | Тест |
+|-----|-----------|------|
+| Основной | Корректные настройки с секретом и с пустым `webhook_secret` — без ошибок | `TestValidateServerConfig` |
+| Негативный | Пустой `listen_addr`, `worker_pool_size ≤ 0`, `queue_size ≤ 0` — ошибка | `TestValidateServerConfig` |
+
+### runCheck
+
+**Назначение:** выполнить проверки команды `check`, вернуть код выхода и вывести предупреждение о пустом `webhook_secret` без остановки проверок.
+
+| Тип | Тест-кейс | Тест |
+|-----|-----------|------|
+| Основной | Пустой `webhook_secret` — предупреждение, проверки Jenkins/Gitea/репозиториев продолжаются, `Summary` содержит `1 warnings`, код 0 | `TestRunCheck_EmptyWebhookSecretWarnsAndContinues` |
+| Основной | Заданный `webhook_secret` — предупреждения нет, `Summary` содержит `0 warnings`, код 0 | `TestRunCheck_SetWebhookSecretDoesNotWarn` |
+| Негативный | Jenkins недоступен — ошибка в stderr, код 1, `Summary` не выводится | `TestRunCheck_JenkinsUnavailableReturnsError` |
+| Негативный | Gitea недоступен — ошибка в stderr, код 1, `Summary` не выводится | `TestRunCheck_GiteaUnavailableReturnsError` |
+| Негативный | Ошибка репозитория (нет в Gitea) — проверка остальных репозиториев продолжается, `Summary` содержит `1 errors` и `1 warnings`, код 1 | `TestRunCheck_RepositoryErrorReturnsErrorAfterSummary` |
+
+---
+
 ## internal/config
 
 ### Load
@@ -480,6 +505,7 @@
 
 | Пакет | Файл тестов |
 |-------|-------------|
+| cmd/webhook-service | check_test.go |
 | internal/config | config_test.go |
 | internal/checks | checks_test.go, conventional_test.go, open_prs_test.go, glob_test.go |
 | internal/conventional | validate_test.go |
