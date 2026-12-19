@@ -18,7 +18,7 @@
 | Команда | Описание |
 |---------|----------|
 | `make build` | Сборка бинарника в `bin/webhook-service`. |
-| `make test` | Юнит-тесты с `-race` и покрытием, интеграционные тесты, вывод `go tool cover -func`, генерация `coverage.out` и `coverage.html`. |
+| `make test` | Юнит-тесты с `-race` и покрытием (`./cmd/...`, `./internal/...`, `./pkg/...`), интеграционные тесты, вывод `go tool cover -func`, генерация `coverage.out` и `coverage.html`. |
 | `make test-unit` | Только юнит-тесты с `-race` по `./internal/...` и `./pkg/...` (без покрытия). |
 | `make test-integration` | Только интеграционные тесты (build tag `integration`); требуются переменные окружения, см. [docs/test/integration-requests.md](test/integration-requests.md). |
 | `make lint` | `go vet ./...` и `go vet -tags=e2e ./e2e/...`. |
@@ -56,12 +56,17 @@ Workflow: [.github/workflows/ci.yml](../.github/workflows/ci.yml).
 
 ## Тесты и покрытие
 
+Правила TDD, запуска тестов и синхронизации документации для агентов закреплены в [AGENTS.md](../AGENTS.md).
+
+- **TDD:** разработка начинается с тестов — сначала тест на новое или изменённое поведение, затем реализация и рефакторинг; тесты пишутся до внесения изменений в код.
+- **После любых изменений:** прогоняй тесты (`go test ./...`; полный набор с покрытием — `make test` или `make ci`) и добивайся высокого уровня покрытия добавленного или изменённого кода, включая граничные и негативные сценарии.
+- **Локальные E2E:** при добавлении значительной функциональности или функциональности, изменяющей пользовательский опыт, обязательно запускай локальные E2E-тесты (`make e2e`; также доступны `make e2e-up`, `make e2e-test`, `make e2e-down`). Требуется Docker.
 - **Тесты:** `make test` — юнит-тесты с покрытием, интеграционные тесты, генерация `coverage.out` и `coverage.html`. В CI артефактами публикуются оба файла. Только юнит без покрытия: `make test-unit`.
 - **Интеграционные тесты:** тесты с build tag `integration` в `internal/jenkins/integration_test.go` и `internal/gitea/integration_test.go`. Запуск: `make test-integration`. Без переменных окружения (JENKINS_BASE_URL, GITEA_BASE_URL, GITEA_TOKEN) тесты пропускаются (skip). Примеры запросов и условия запуска: [docs/test/integration-requests.md](test/integration-requests.md).
 - **Документация по тестам:** вся в поддиректории [docs/test/](test/): оглавление — [test/README.md](test/README.md); тест-планы по функциям — [test/test-plans.md](test/test-plans.md); локальный E2E-стенд Gitea + Jenkins, сценарии и отчёт — [test/e2e.md](test/e2e.md).
 - **E2E-стенд:** `e2e/docker-compose.yml` (Gitea, Jenkins, init, webhook-service), `e2e/e2e_test.go` и `e2e/support_test.go` (build tag `e2e`), `e2e/report/generate.mjs` (Playwright: скриншоты Gitea/Jenkins, Markdown и PDF). Отчёты пишутся в `e2e/reports/` (в `.gitignore`). CI по-прежнему запускает `make lint` (включая vet e2e-пакета) и `make test`; сам стенд запускается локально через `make e2e`.
 
-Файлы тестов: `internal/config/config_test.go`, `internal/server/server_test.go`, `internal/processor/processor_test.go`, `internal/processor/checks_test.go`, `internal/processor/conventional_checks_test.go`, `internal/processor/open_prs_checks_test.go`, `internal/checks/checks_test.go`, `internal/checks/conventional_test.go`, `internal/checks/open_prs_test.go`, `internal/checks/glob_test.go`, `internal/conventional/validate_test.go`, `internal/jenkins/client_test.go`, `internal/gitea/client_test.go`, `internal/gitea/commits_test.go`, `internal/gitea/open_prs_test.go`, `pkg/webhook/types_test.go`.
+Файлы тестов: `cmd/webhook-service/check_test.go`, `internal/config/config_test.go`, `internal/server/server_test.go`, `internal/processor/processor_test.go`, `internal/processor/checks_test.go`, `internal/processor/conventional_checks_test.go`, `internal/processor/open_prs_checks_test.go`, `internal/checks/checks_test.go`, `internal/checks/conventional_test.go`, `internal/checks/open_prs_test.go`, `internal/checks/glob_test.go`, `internal/conventional/validate_test.go`, `internal/jenkins/client_test.go`, `internal/gitea/client_test.go`, `internal/gitea/commits_test.go`, `internal/gitea/open_prs_test.go`, `pkg/webhook/types_test.go`.
 
 ## Релизы и артефакты
 

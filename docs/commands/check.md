@@ -35,9 +35,10 @@ webhook-service check -config <путь_к_конфигу> [-debug]
 
 ### 3. Настройки сервера
 
-- Проверяются секция `server`: `listen_addr`, `webhook_secret`, `worker_pool_size`, `queue_size` (не пустые/положительные).
+- Проверяются обязательные настройки секции `server`: `listen_addr`, `worker_pool_size`, `queue_size` (не пустые/положительные).
 - При ошибке: вывод в stderr, выход с кодом 1.
 - При успехе: `✓ Server configuration is valid`.
+- Если `server.webhook_secret` пуст, выводится предупреждение `⚠ Warning: server.webhook_secret is not set; webhook signature verification is disabled`, счётчик предупреждений увеличивается, и команда продолжает проверку Jenkins, Gitea и репозиториев. Предупреждение не влияет на код возврата.
 
 ### 4. Доступность Jenkins
 
@@ -75,7 +76,7 @@ webhook-service check -config <путь_к_конфигу> [-debug]
 Summary: <passed> checks passed, <errors> errors, <warnings> warnings
 ```
 
-Критические ошибки (файл конфигурации, загрузка/валидация, сервер, недоступность Jenkins или Gitea) прерывают выполнение. Ошибки по репозиториям/джобам не прерывают проверку остальных репозиториев, но приводят к коду выхода 1 при наличии хотя бы одной ошибки.
+Критические ошибки (файл конфигурации, загрузка/валидация, настройки сервера кроме пустого `webhook_secret`, недоступность Jenkins или Gitea) прерывают выполнение. Ошибки по репозиториям/джобам не прерывают проверку остальных репозиториев, но приводят к коду выхода 1 при наличии хотя бы одной ошибки.
 
 ## Примеры
 
@@ -97,7 +98,29 @@ Checking repositories:
   ✓ Found 5 job(s) in root "org_name/repo_name"
   ✓ Job pattern matches at least one job
 
-Summary: 7 checks passed, 0 errors, 0 warnings
+Summary: 9 checks passed, 0 errors, 0 warnings
+```
+
+Пустой `server.webhook_secret` — предупреждение, проверки продолжаются:
+```bash
+$ webhook-service check -config config.yaml
+Checking configuration...
+
+✓ Configuration file loaded and validated
+✓ Server configuration is valid
+⚠ Warning: server.webhook_secret is not set; webhook signature verification is disabled
+✓ Jenkins is accessible at https://jenkins.example.com
+✓ Gitea is accessible at https://gitea.example.com/api/v1
+✓ Gitea repository access verified
+
+Checking repositories:
+  Repository: org/repo-one
+  ✓ Repository org/repo-one exists in Gitea
+  ✓ Job root "org_name/repo_name" exists in Jenkins
+  ✓ Found 5 job(s) in root "org_name/repo_name"
+  ✓ Job pattern matches at least one job
+
+Summary: 9 checks passed, 0 errors, 1 warnings
 ```
 
 Файл конфигурации не найден:
@@ -114,8 +137,6 @@ Checking configuration...
 ✓ Configuration file loaded and validated
 ✓ Server configuration is valid
 ✗ Jenkins is not accessible at https://jenkins.example.com: connection timeout
-
-Summary: 2 checks passed, 1 errors, 0 warnings
 ```
 
 Справка по команде:
