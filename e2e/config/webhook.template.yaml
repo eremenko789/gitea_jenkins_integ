@@ -50,6 +50,27 @@ repositories:
           allowed_types: []
           skip_merge_commits: true
 
+  - name: "e2e/openprs"
+    job_root: ""
+    job_pattern: "^openprs-PR-{{ .Number }}-build$"
+    poll_interval: 500ms
+    timeout: 15s
+    success_comment_template: "✅ Jenkins job {{ .JobName }} detected: {{ .JobURL }}"
+    failure_comment_template: "⚠️ Jenkins job not detected for PR {{ .Number }} within timeout ({{ .Timeout }})."
+    checks:
+      - name: open-prs
+        type: open_prs
+        context: "checks/open-prs"
+        target_branches:
+          - "^main$"
+        success_description: "Открытых pull request с подходящим названием нет"
+        failure_description: "Найден открытый pull request с подходящим названием"
+        open_prs:
+          title_patterns:
+            - "^WIP: Automerge failure to dev"
+          skip_title_patterns:
+            - "^\\[FIX_AUTOMERGE\\] .*$"
+
   - name: "e2e/timeout"
     job_root: ""
     job_pattern: "^PR-{{ .Number }}-timeout$"

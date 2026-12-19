@@ -7,9 +7,9 @@
 - **Точка входа**: `cmd/webhook-service` — разбор команд (`run`, `check`), загрузка конфига, запуск сервера или проверки.
 - **HTTP-сервер**: приём вебхуков, проверка подписи, декодирование payload, постановка событий в очередь.
 - **Процессор**: очередь событий, пул воркеров, проверки PR по правилам `checks`, опрос Jenkins, генерация комментария по шаблону, публикация в Gitea.
-- **Проверки**: пакет `internal/checks` сопоставляет целевую ветку с регулярными выражениями и выполняет проверку по `type`: `file_blacklist` по изменённым файлам PR и `conventional_commits` по сообщениям коммитов PR. Валидация формата Conventional Commits 1.0.0 вынесена в пакет `internal/conventional`.
+- **Проверки**: пакет `internal/checks` сопоставляет целевую ветку с регулярными выражениями и выполняет проверку по `type`: `file_blacklist` по изменённым файлам PR, `conventional_commits` по сообщениям коммитов PR и `open_prs` по названиям открытых PR того же репозитория. Валидация формата Conventional Commits 1.0.0 вынесена в пакет `internal/conventional`.
 - **Jenkins**: REST API — получение списка джоб по `job_root`, ожидание появления джобы по regex.
-- **Gitea**: REST API — список файлов и коммитов PR, статус коммита, публикация комментария в issue/PR.
+- **Gitea**: REST API — список файлов, коммитов и открытых PR, статус коммита, публикация комментария в issue/PR.
 - **E2E-стенд (`e2e/`)**: отдельный Docker Compose с Gitea, Jenkins, init-контейнером и `webhook-service`; Go-тесты с build tag `e2e` создают PR через API Gitea, проверяют статусы/комментарии/сборки Jenkins, а генератор на Playwright формирует Markdown/PDF отчёт со скриншотами.
 
 ## Поток данных
@@ -33,7 +33,9 @@ sequenceDiagram
         GiteaAPI-->>Processor: files[]
         Processor->>GiteaAPI: GET .../pulls/{pr}/commits (если есть conventional_commits)
         GiteaAPI-->>Processor: commits[]
-        Processor->>Processor: Оценка по type (file_blacklist / conventional_commits)
+        Processor->>GiteaAPI: GET .../pulls?state=open (если есть open_prs)
+        GiteaAPI-->>Processor: открытые PR[]
+        Processor->>Processor: Оценка по type (file_blacklist / conventional_commits / open_prs)
         Processor->>GiteaAPI: POST .../statuses/{head.sha}
         Processor->>Processor: Правило репозитория, action opened
         Processor->>Processor: Шаблон job_pattern → regex
@@ -48,9 +50,11 @@ sequenceDiagram
     end
 ```
 
-**Вход**: HTTP POST на `/webhook` с телом — JSON события Gitea `pull_request`.  
-**Обработка**: событие в очередь → воркер ищет правило по `repository.full_name` → выполняет проверки из `repositories[].checks`, если целевая ветка `pull_request.base.ref` совпала и действие `opened`, `synchronized` или `reopened`, и публикует статус коммита на `pull_request.head.sha` → только для `opened` шаблон `job_pattern` → опрос Jenkins → комментарий в Gitea. Для `file_blacklist` запрашиваются файлы PR, для `conventional_commits` — коммиты PR; лишние запросы не выполняются. При неуспехе `conventional_commits` дополнительно публикуется комментарий в PR с полным списком невалидных коммитов. Репозиторий без поля `checks` проверяется только через Jenkins при создании pull request.  
-**Выход**: статус коммита в Gitea (`success`/`failure` по итогу проверки: для `file_blacklist` — изменены ли файлы из чёрного списка, для `conventional_commits` — все ли проверяемые коммиты соответствуют формату; `error` при ошибке получения файлов или коммитов), комментарий в PR при неуспехе `conventional_commits` и, для настроенных репозиториев, комментарий Jenkins при создании PR.
+**Вход**: HTTP POST на `/webhook` с телом — JSON события Gitea `pull_request`.
+
+**Обработка**: событие в очередь → воркер ищет правило по `repository.full_name` → выполняет проверки из `repositories[].checks`, если целевая ветка `pull_request.base.ref` совпала и действие `opened`, `synchronized` или `reopened`, и публикует статус коммита на `pull_request.head.sha` → только для `opened` шаблон `job_pattern` → опрос Jenkins → комментарий в Gitea. Для `file_blacklist` запрашиваются файлы PR, для `conventional_commits` — коммиты PR, для `open_prs` — открытые PR репозитория (кроме PR, пропущенных по `skip_title_patterns`); лишние запросы не выполняются. При неуспехе `conventional_commits` дополнительно публикуется комментарий в PR с полным списком невалидных коммитов; `open_prs` публикует только статус коммита с описанием причины (для пропущенного PR — с указанием пропуска) без комментария. Репозиторий без поля `checks` проверяется только через Jenkins при создании pull request.
+
+**Выход**: статус коммита в Gitea (`success`/`failure` по итогу проверки: для `file_blacklist` — изменены ли файлы из чёрного списка, для `conventional_commits` — все ли проверяемые коммиты соответствуют формату, для `open_prs` — нет ли открытых PR с названием по `title_patterns`; `error` при ошибке получения файлов, коммитов или открытых PR), комментарий в PR при неуспехе `conventional_commits` и, для настроенных репозиториев, комментарий Jenkins при создании PR.
 
 ## Пакеты / модули
 
@@ -60,10 +64,10 @@ sequenceDiagram
 | `internal/config` | Загрузка YAML, структуры конфига, `Validate()`, `GetRepositoryRule()`, `NewHTTPClient()`. |
 | `internal/server` | HTTP-сервер: `GET /health`, `POST /webhook`; проверка подписи HMAC-SHA256; запуск/остановка процессора. |
 | `internal/processor` | Очередь, пул воркеров, `Enqueue`, проверки PR, обработка Jenkins-правила и комментария. |
-| `internal/checks` | Выбор правил по целевой ветке, glob-сопоставление путей, оценка `file_blacklist` и `conventional_commits`. |
+| `internal/checks` | Выбор правил по целевой ветке, glob-сопоставление путей, оценка `file_blacklist`, `conventional_commits` и `open_prs`. |
 | `internal/conventional` | Проверка заголовков коммитов на Conventional Commits 1.0.0 (`ValidateSubject`, `TypeSet`), пропуск Merge/Revert. |
 | `internal/jenkins` | Клиент: `WaitForJob`, `GetJobs`, `CheckAccessibility`, `CheckJobRootExists`; API `tree=jobs[name,url,fullName]`. |
-| `internal/gitea` | Клиент: `PostComment`, `ListPullRequestFiles`, `ListPullRequestCommits`, `CreateCommitStatus`, `CheckAccessibility`, `GetRepository`. |
+| `internal/gitea` | Клиент: `PostComment`, `ListPullRequestFiles`, `ListPullRequestCommits`, `ListOpenPullRequests`, `CreateCommitStatus`, `CheckAccessibility`, `GetRepository`. |
 | `pkg/webhook` | Типы событий Gitea: `PullRequestEvent`, `PullRequest`, `PRBranch`, `Repository`, `Sender`. |
 
 ## Диаграмма компонентов
@@ -124,15 +128,15 @@ flowchart LR
 
 **internal/server:** [server.go](../internal/server/server.go) — HTTP `GET /health`, `POST /webhook`, проверка подписи, запуск/остановка процессора; [server_test.go](../internal/server/server_test.go) — тесты.
 
-**internal/processor:** [processor.go](../internal/processor/processor.go) — очередь, воркеры, проверки и обработка Jenkins; [processor_test.go](../internal/processor/processor_test.go), [checks_test.go](../internal/processor/checks_test.go), [conventional_checks_test.go](../internal/processor/conventional_checks_test.go) — тесты.
+**internal/processor:** [processor.go](../internal/processor/processor.go) — очередь, воркеры, проверки и обработка Jenkins; [processor_test.go](../internal/processor/processor_test.go), [checks_test.go](../internal/processor/checks_test.go), [conventional_checks_test.go](../internal/processor/conventional_checks_test.go), [open_prs_checks_test.go](../internal/processor/open_prs_checks_test.go) — тесты.
 
-**internal/checks:** [checks.go](../internal/checks/checks.go) — `Applicable`, `Evaluate`, `EvaluateCommits`; [glob.go](../internal/checks/glob.go) — `MatchFile`; тесты в том же каталоге ([checks_test.go](../internal/checks/checks_test.go), [conventional_test.go](../internal/checks/conventional_test.go), [glob_test.go](../internal/checks/glob_test.go)).
+**internal/checks:** [checks.go](../internal/checks/checks.go) — `Applicable`, `Evaluate`, `EvaluateCommits`, `EvaluateOpenPRs`; [glob.go](../internal/checks/glob.go) — `MatchFile`; тесты в том же каталоге ([checks_test.go](../internal/checks/checks_test.go), [conventional_test.go](../internal/checks/conventional_test.go), [open_prs_test.go](../internal/checks/open_prs_test.go), [glob_test.go](../internal/checks/glob_test.go)).
 
 **internal/conventional:** [validate.go](../internal/conventional/validate.go) — `ValidateSubject`, `FirstLine`, `TypeSet`, `DefaultAllowedTypes`; [validate_test.go](../internal/conventional/validate_test.go) — тесты.
 
 **internal/jenkins:** [client.go](../internal/jenkins/client.go) — клиент Jenkins API; [client_test.go](../internal/jenkins/client_test.go) — тесты; [integration_test.go](../internal/jenkins/integration_test.go) — интеграционные тесты (build tag `integration`).
 
-**internal/gitea:** [client.go](../internal/gitea/client.go) — клиент Gitea API (`PostComment`, `ListPullRequestFiles`, `ListPullRequestCommits`, `CreateCommitStatus`); [client_test.go](../internal/gitea/client_test.go), [commits_test.go](../internal/gitea/commits_test.go) — тесты; [integration_test.go](../internal/gitea/integration_test.go) — интеграционные тесты (build tag `integration`).
+**internal/gitea:** [client.go](../internal/gitea/client.go) — клиент Gitea API (`PostComment`, `ListPullRequestFiles`, `ListPullRequestCommits`, `ListOpenPullRequests`, `CreateCommitStatus`); [client_test.go](../internal/gitea/client_test.go), [commits_test.go](../internal/gitea/commits_test.go), [open_prs_test.go](../internal/gitea/open_prs_test.go) — тесты; [integration_test.go](../internal/gitea/integration_test.go) — интеграционные тесты (build tag `integration`).
 
 **pkg/webhook:** [types.go](../pkg/webhook/types.go) — типы событий Gitea; [types_test.go](../pkg/webhook/types_test.go) — тесты.
 
@@ -142,5 +146,5 @@ flowchart LR
 
 ## Контекст для агентов
 
-- **Стек:** Go 1.22. Точка входа: [cmd/webhook-service](../cmd/webhook-service) (команды `run`, `check`; флаги `-config`, `-debug`). Конфиг: один YAML, загрузка в [internal/config](../internal/config/config.go) — `Load(path)`, `Validate()`. Проверки PR: поле `repositories[].checks` (`file_blacklist`, `conventional_commits`), исполнение в [internal/checks](../internal/checks/checks.go), [internal/conventional](../internal/conventional/validate.go) и [internal/processor](../internal/processor/processor.go).
+- **Стек:** Go 1.22. Точка входа: [cmd/webhook-service](../cmd/webhook-service) (команды `run`, `check`; флаги `-config`, `-debug`). Конфиг: один YAML, загрузка в [internal/config](../internal/config/config.go) — `Load(path)`, `Validate()`. Проверки PR: поле `repositories[].checks` (`file_blacklist`, `conventional_commits`, `open_prs`), исполнение в [internal/checks](../internal/checks/checks.go), [internal/conventional](../internal/conventional/validate.go) и [internal/processor](../internal/processor/processor.go).
 - **Где что искать:** компоненты и поток — разделы выше; пакеты — таблица «Пакеты / модули»; файлы — «Карта файлов и каталогов». Термины — [glossary.md](glossary.md). Контракт API — [api-surface.md](api-surface.md). Типовые изменения — [common-tasks.md](common-tasks.md). Стиль кода — [conventions.md](conventions.md).

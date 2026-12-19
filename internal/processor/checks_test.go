@@ -25,14 +25,17 @@ type recordingGitea struct {
 	mu          sync.Mutex
 	files       []gitea.PullRequestFile
 	commits     []gitea.PullRequestCommit
+	openPRs     []gitea.PullRequestSummary
 	listErr     error
 	commitsErr  error
+	openPRsErr  error
 	statusErr   error
 	commentErr  error
 	comments    []string
 	statuses    []recordedStatus
 	listCalls   int
 	commitCalls int
+	openPRCalls int
 	wg          sync.WaitGroup
 }
 
@@ -61,6 +64,15 @@ func (r *recordingGitea) ListPullRequestCommits(_ context.Context, _ string, _ i
 	err := r.commitsErr
 	r.mu.Unlock()
 	return commits, err
+}
+
+func (r *recordingGitea) ListOpenPullRequests(_ context.Context, _ string) ([]gitea.PullRequestSummary, error) {
+	r.mu.Lock()
+	r.openPRCalls++
+	prs := append([]gitea.PullRequestSummary(nil), r.openPRs...)
+	err := r.openPRsErr
+	r.mu.Unlock()
+	return prs, err
 }
 
 func (r *recordingGitea) CreateCommitStatus(_ context.Context, repoFullName, sha string, status gitea.CommitStatus) error {

@@ -24,9 +24,11 @@ import (
 const (
 	repoDemo    = "e2e/demo"
 	repoTimeout = "e2e/timeout"
+	repoOpenPRs = "e2e/openprs"
 
 	ctxFileBlacklist       = "checks/file-blacklist"
 	ctxConventionalCommits = "checks/conventional-commits"
+	ctxOpenPRs             = "checks/open-prs"
 
 	webhookHealthTimeout = 60 * time.Second
 	waitTimeout          = 25 * time.Second
@@ -205,10 +207,16 @@ func initFixture() (*fixture, error) {
 	if err := gc.ensureRepository(repoTimeout); err != nil {
 		return nil, err
 	}
+	if err := gc.ensureRepository(repoOpenPRs); err != nil {
+		return nil, err
+	}
 	if err := gc.ensureWebhook(repoDemo, env.WebhookTargetURL, env.WebhookSecret); err != nil {
 		return nil, err
 	}
 	if err := gc.ensureWebhook(repoTimeout, env.WebhookTargetURL, env.WebhookSecret); err != nil {
+		return nil, err
+	}
+	if err := gc.ensureWebhook(repoOpenPRs, env.WebhookTargetURL, env.WebhookSecret); err != nil {
 		return nil, err
 	}
 	if err := jc.checkAccessibility(); err != nil {
@@ -474,6 +482,64 @@ func (g *giteaClient) getPR(fullName string, index int64) (prResponse, error) {
 		return prResponse{}, fmt.Errorf("get pull request %d: status %d: %s", index, status, string(data))
 	}
 	return pr, nil
+}
+
+func (g *giteaClient) listPRs(fullName, state string) ([]prResponse, error) {
+	owner, repo, err := splitRepo(fullName)
+	if err != nil {
+		return nil, err
+	}
+	var prs []prResponse
+	status, data, err := g.request(http.MethodGet,
+		fmt.Sprintf("/repos/%s/%s/pulls?state=%s&limit=50", owner, repo, url.QueryEscape(state)), nil, &prs)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("list pull requests: status %d: %s", status, string(data))
+	}
+	return prs, nil
+}
+
+func (g *giteaClient) closePR(fullName string, index int64) error {
+	owner, repo, err := splitRepo(fullName)
+	if err != nil {
+		return err
+	}
+	status, data, err := g.request(http.MethodPatch, fmt.Sprintf("/repos/%s/%s/pulls/%d", owner, repo, index), map[string]any{
+		"state": "closed",
+	}, nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK && status != http.StatusCreated {
+		return fmt.Errorf("close pull request %d: status %d: %s", index, status, string(data))
+	}
+	return nil
+}
+
+func (f *fixture) closeAllOpenPRs(t *testing.T, sc *scenarioRecorder, repo string) {
+	t.Helper()
+	for {
+		openPRs, err := f.gitea.listPRs(repo, "open")
+		sc.requireNoError(t, "получить открытые PR репозитория "+repo, err)
+		if len(openPRs) == 0 {
+			return
+		}
+		for _, pr := range openPRs {
+			sc.requireNoError(t, fmt.Sprintf("закрыть PR #%d в %s", pr.Number, repo),
+				f.gitea.closePR(repo, pr.Number))
+		}
+	}
+}
+
+func (f *fixture) closePRInCleanup(t *testing.T, repo string, index int64) {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := f.gitea.closePR(repo, index); err != nil {
+			t.Logf("cleanup: close pull request %s#%d: %v", repo, index, err)
+		}
+	})
 }
 
 type commitStatus struct {
@@ -788,7 +854,18 @@ func (f *fixture) openPR(t *testing.T, sc *scenarioRecorder, repo, branch, fileP
 func (f *fixture) createJenkinsJob(t *testing.T, sc *scenarioRecorder, prNumber int64, description string) string {
 	t.Helper()
 	name := fmt.Sprintf("PR-%d-build", prNumber)
-	err := f.jenkins.createJob(name, description, fmt.Sprintf("E2E build for pull request #%d", prNumber))
+	return f.createJenkinsJobNamed(t, sc, name, description, fmt.Sprintf("E2E build for pull request #%d", prNumber))
+}
+
+func (f *fixture) createOpenPRsJenkinsJob(t *testing.T, sc *scenarioRecorder, prNumber int64, description string) string {
+	t.Helper()
+	name := fmt.Sprintf("openprs-PR-%d-build", prNumber)
+	return f.createJenkinsJobNamed(t, sc, name, description, fmt.Sprintf("E2E open_prs build for pull request #%d", prNumber))
+}
+
+func (f *fixture) createJenkinsJobNamed(t *testing.T, sc *scenarioRecorder, name, description, echoText string) string {
+	t.Helper()
+	err := f.jenkins.createJob(name, description, echoText)
 	sc.requireNoError(t, "создать джобу Jenkins "+name, err)
 	return name
 }

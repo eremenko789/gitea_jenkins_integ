@@ -41,6 +41,12 @@ type Commit struct {
 	Message string
 }
 
+// OpenPR — открытый pull request репозитория, проверяемый правилами open_prs.
+type OpenPR struct {
+	Number int64
+	Title  string
+}
+
 // Applicable возвращает правила, чьи target_branches совпадают с целевой веткой.
 func Applicable(rules []config.CheckRule, baseBranch string) []config.CheckRule {
 	matched := make([]config.CheckRule, 0, len(rules))
@@ -64,6 +70,8 @@ func Evaluate(rule config.CheckRule, files []FileChange, commits ...[]Commit) (O
 			return Outcome{}, fmt.Errorf("check %q: commits are required for conventional_commits", rule.Name)
 		}
 		return evaluateConventionalCommits(rule, commits[0])
+	case config.CheckTypeOpenPRs:
+		return Outcome{}, fmt.Errorf("check %q: open pull requests are required for open_prs", rule.Name)
 	default:
 		return Outcome{}, fmt.Errorf("unsupported check type %q", rule.Type)
 	}
@@ -72,6 +80,52 @@ func Evaluate(rule config.CheckRule, files []FileChange, commits ...[]Commit) (O
 // EvaluateCommits выполняет проверку коммитов pull request для правила conventional_commits.
 func EvaluateCommits(rule config.CheckRule, commits []Commit) (Outcome, error) {
 	return Evaluate(rule, nil, commits)
+}
+
+// OpenPRsSkipped сообщает, пропускается ли проверка open_prs для pull request
+// с указанным названием согласно skip_title_patterns.
+func OpenPRsSkipped(rule config.CheckRule, currentPRTitle string) bool {
+	if rule.Type != config.CheckTypeOpenPRs || rule.OpenPRs == nil {
+		return false
+	}
+	return rule.OpenPRs.MatchesSkipTitle(currentPRTitle)
+}
+
+// EvaluateOpenPRs выполняет проверку open_prs: для PR с названием из
+// skip_title_patterns сразу возвращает success с описанием пропуска; иначе
+// успех, если ни один открытый pull request репозитория не подходит под title_patterns.
+func EvaluateOpenPRs(rule config.CheckRule, currentPRTitle string, openPRs []OpenPR) (Outcome, error) {
+	if rule.Type != config.CheckTypeOpenPRs {
+		return Outcome{}, fmt.Errorf("check %q: unsupported check type %q for open_prs evaluation", rule.Name, rule.Type)
+	}
+	if rule.OpenPRs == nil {
+		return Outcome{}, fmt.Errorf("check %q: open_prs settings are missing", rule.Name)
+	}
+
+	if rule.OpenPRs.MatchesSkipTitle(currentPRTitle) {
+		description := rule.OpenPRs.SkipDescription
+		if description == "" {
+			description = config.DefaultOpenPRsSkipDescription
+		}
+		return Outcome{
+			State:       StateSuccess,
+			Description: truncateDescription(description),
+		}, nil
+	}
+
+	matched := matchedOpenPRs(rule.OpenPRs, openPRs)
+	if len(matched) == 0 {
+		return Outcome{
+			State:       StateSuccess,
+			Description: truncateDescription(rule.SuccessDescription),
+		}, nil
+	}
+
+	description := rule.FailureDescription + ": " + strings.Join(matched, ", ")
+	return Outcome{
+		State:       StateFailure,
+		Description: truncateDescription(description),
+	}, nil
 }
 
 func evaluateFileBlacklist(rule config.CheckRule, files []FileChange) (Outcome, error) {
@@ -123,6 +177,24 @@ func evaluateConventionalCommits(rule config.CheckRule, commits []Commit) (Outco
 		Description: truncateDescription(description),
 		Details:     append([]string(nil), invalid...),
 	}, nil
+}
+
+func matchedOpenPRs(spec *config.OpenPRsCheck, openPRs []OpenPR) []string {
+	var matched []string
+	for _, pr := range openPRs {
+		if !spec.MatchesTitle(pr.Title) {
+			continue
+		}
+		matched = append(matched, formatOpenPR(pr))
+	}
+	return matched
+}
+
+func formatOpenPR(pr OpenPR) string {
+	if pr.Number > 0 {
+		return fmt.Sprintf("#%d: %s", pr.Number, pr.Title)
+	}
+	return pr.Title
 }
 
 func formatInvalidCommit(commit Commit) string {

@@ -327,7 +327,7 @@ func TestLoad_ExampleConfig(t *testing.T) {
 			t.Fatalf("repo-two checks should be absent, got %+v", repo.Checks)
 		}
 	}
-	if len(checks) != 2 {
+	if len(checks) != 3 {
 		t.Fatalf("example checks = %+v", checks)
 	}
 	byType := map[string]config.CheckRule{}
@@ -350,6 +350,28 @@ func TestLoad_ExampleConfig(t *testing.T) {
 	}
 	if !convCh.ConventionalCommits.SkipMerge() {
 		t.Fatal("example conventional check should skip merge commits by default")
+	}
+	openCh, ok := byType[config.CheckTypeOpenPRs]
+	if !ok {
+		t.Fatalf("example open_prs check missing: %+v", checks)
+	}
+	if !openCh.MatchesTargetBranch("main") || !openCh.MatchesTargetBranch("dev") || openCh.MatchesTargetBranch("feature") {
+		t.Fatal("example open_prs check should match only main and dev")
+	}
+	if openCh.OpenPRs == nil || len(openCh.OpenPRs.TitlePatterns) != 1 {
+		t.Fatalf("example open_prs settings = %+v", openCh.OpenPRs)
+	}
+	if !openCh.OpenPRs.MatchesTitle("WIP: Automerge failure to dev") {
+		t.Fatal("example open_prs pattern must match WIP automerge title")
+	}
+	if openCh.OpenPRs.MatchesTitle("feat: add feature") {
+		t.Fatal("example open_prs pattern must not match regular title")
+	}
+	if !openCh.OpenPRs.MatchesSkipTitle("[FIX_AUTOMERGE] fix automerge") {
+		t.Fatal("example open_prs skip pattern must match [FIX_AUTOMERGE] title")
+	}
+	if openCh.OpenPRs.SkipDescription == "" {
+		t.Fatal("example open_prs skip description must not be empty")
 	}
 }
 
@@ -754,6 +776,280 @@ func TestValidate_ConventionalCommitsForeignSpecs(t *testing.T) {
 	err = checkConfig(convRule).Validate()
 	if err == nil || !strings.Contains(err.Error(), "file_blacklist settings do not belong") {
 		t.Fatalf("expected foreign file_blacklist settings error, got %v", err)
+	}
+}
+
+func TestLoad_OpenPRsCheck(t *testing.T) {
+	cfgContent := `
+jenkins:
+  base_url: "https://jenkins.example.com"
+gitea:
+  base_url: "https://gitea.example.com"
+  token: "secret"
+repositories:
+  - name: "org/repo"
+    job_pattern: "^build$"
+    checks:
+      - name: no-wip-pr
+        type: open_prs
+        target_branches:
+          - "^main$"
+        open_prs:
+          title_patterns:
+            - "^WIP: "
+            - "Automerge failure to dev"
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(cfgContent), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	ch := cfg.Repositories[0].Checks[0]
+	if ch.Type != config.CheckTypeOpenPRs {
+		t.Fatalf("type = %q", ch.Type)
+	}
+	if ch.Context != "checks/no-wip-pr" {
+		t.Fatalf("context = %q", ch.Context)
+	}
+	if ch.SuccessDescription == "" || ch.FailureDescription == "" {
+		t.Fatal("expected default descriptions to be set")
+	}
+	if ch.OpenPRs == nil || len(ch.OpenPRs.TitlePatterns) != 2 {
+		t.Fatalf("open_prs = %+v", ch.OpenPRs)
+	}
+	if !ch.OpenPRs.MatchesTitle("WIP: something") {
+		t.Fatal("expected first pattern to match")
+	}
+	if !ch.OpenPRs.MatchesTitle("chore: Automerge failure to dev") {
+		t.Fatal("expected second pattern to match")
+	}
+	if ch.OpenPRs.MatchesTitle("feat: regular") {
+		t.Fatal("unexpected match")
+	}
+	if ch.OpenPRs.SkipDescription != config.DefaultOpenPRsSkipDescription {
+		t.Fatalf("skip description = %q, want default %q", ch.OpenPRs.SkipDescription, config.DefaultOpenPRsSkipDescription)
+	}
+}
+
+func TestLoad_OpenPRsSkipPatterns(t *testing.T) {
+	cfgContent := `
+jenkins:
+  base_url: "https://jenkins.example.com"
+gitea:
+  base_url: "https://gitea.example.com"
+  token: "secret"
+repositories:
+  - name: "org/repo"
+    job_pattern: "^build$"
+    checks:
+      - name: open-prs
+        type: open_prs
+        target_branches:
+          - "^main$"
+        open_prs:
+          title_patterns:
+            - "^WIP: Automerge failure to dev$"
+          skip_title_patterns:
+            - "^\\[FIX_AUTOMERGE\\] .*$"
+          skip_description: "ПР пропущен: исправление automerge"
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(cfgContent), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	ch := cfg.Repositories[0].Checks[0]
+	if ch.OpenPRs == nil || len(ch.OpenPRs.SkipTitlePatterns) != 1 {
+		t.Fatalf("open_prs = %+v", ch.OpenPRs)
+	}
+	if !ch.OpenPRs.MatchesSkipTitle("[FIX_AUTOMERGE] fix automerge") {
+		t.Fatal("expected skip pattern to match [FIX_AUTOMERGE] title")
+	}
+	if ch.OpenPRs.MatchesSkipTitle("feat: regular") {
+		t.Fatal("unexpected skip match")
+	}
+	if ch.OpenPRs.SkipDescription != "ПР пропущен: исправление automerge" {
+		t.Fatalf("skip description = %q", ch.OpenPRs.SkipDescription)
+	}
+}
+
+func TestValidate_OpenPRsMissingSpec(t *testing.T) {
+	cfg := checkConfig(config.CheckRule{
+		Name:           "open-prs",
+		Type:           config.CheckTypeOpenPRs,
+		TargetBranches: []string{".*"},
+	})
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "open_prs settings are required") {
+		t.Fatalf("expected missing settings error, got %v", err)
+	}
+}
+
+func TestValidate_OpenPRsEmptyPatterns(t *testing.T) {
+	cfg := checkConfig(config.CheckRule{
+		Name:           "open-prs",
+		Type:           config.CheckTypeOpenPRs,
+		TargetBranches: []string{".*"},
+		OpenPRs:        &config.OpenPRsCheck{},
+	})
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "title_patterns must not be empty") {
+		t.Fatalf("expected empty patterns error, got %v", err)
+	}
+}
+
+func TestValidate_OpenPRsEmptyPatternElement(t *testing.T) {
+	cfg := checkConfig(config.CheckRule{
+		Name:           "open-prs",
+		Type:           config.CheckTypeOpenPRs,
+		TargetBranches: []string{".*"},
+		OpenPRs:        &config.OpenPRsCheck{TitlePatterns: []string{"^WIP", "  "}},
+	})
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "title_patterns[1]") {
+		t.Fatalf("expected empty pattern element error, got %v", err)
+	}
+}
+
+func TestValidate_OpenPRsInvalidRegex(t *testing.T) {
+	cfg := checkConfig(config.CheckRule{
+		Name:           "open-prs",
+		Type:           config.CheckTypeOpenPRs,
+		TargetBranches: []string{".*"},
+		OpenPRs:        &config.OpenPRsCheck{TitlePatterns: []string{"["}},
+	})
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "title_patterns[0]") {
+		t.Fatalf("expected invalid regex error, got %v", err)
+	}
+}
+
+func TestValidate_OpenPRsSkipEmptyPatternElement(t *testing.T) {
+	cfg := checkConfig(config.CheckRule{
+		Name:           "open-prs",
+		Type:           config.CheckTypeOpenPRs,
+		TargetBranches: []string{".*"},
+		OpenPRs: &config.OpenPRsCheck{
+			TitlePatterns:     []string{"^WIP"},
+			SkipTitlePatterns: []string{"^\\[FIX_AUTOMERGE\\]", "  "},
+		},
+	})
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "skip_title_patterns[1]") {
+		t.Fatalf("expected empty skip pattern error, got %v", err)
+	}
+}
+
+func TestValidate_OpenPRsSkipInvalidRegex(t *testing.T) {
+	cfg := checkConfig(config.CheckRule{
+		Name:           "open-prs",
+		Type:           config.CheckTypeOpenPRs,
+		TargetBranches: []string{".*"},
+		OpenPRs: &config.OpenPRsCheck{
+			TitlePatterns:     []string{"^WIP"},
+			SkipTitlePatterns: []string{"["},
+		},
+	})
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "skip_title_patterns[0]") {
+		t.Fatalf("expected invalid skip regex error, got %v", err)
+	}
+}
+
+func TestValidate_OpenPRsForeignSpecs(t *testing.T) {
+	fileRule := config.CheckRule{
+		Name:           "files",
+		Type:           config.CheckTypeFileBlacklist,
+		TargetBranches: []string{".*"},
+		FileBlacklist:  &config.FileBlacklistCheck{Patterns: []string{"go.sum"}},
+		OpenPRs:        &config.OpenPRsCheck{TitlePatterns: []string{"^WIP"}},
+	}
+	err := checkConfig(fileRule).Validate()
+	if err == nil || !strings.Contains(err.Error(), "open_prs settings do not belong") {
+		t.Fatalf("expected foreign open_prs settings error, got %v", err)
+	}
+
+	convRule := config.CheckRule{
+		Name:           "commits",
+		Type:           config.CheckTypeConventionalCommits,
+		TargetBranches: []string{".*"},
+		ConventionalCommits: &config.ConventionalCommitsCheck{
+			AllowedTypes: []string{"feat"},
+		},
+		OpenPRs: &config.OpenPRsCheck{TitlePatterns: []string{"^WIP"}},
+	}
+	err = checkConfig(convRule).Validate()
+	if err == nil || !strings.Contains(err.Error(), "open_prs settings do not belong") {
+		t.Fatalf("expected foreign open_prs settings on conventional rule, got %v", err)
+	}
+}
+
+func TestOpenPRsCheck_MatchesTitleHelpers(t *testing.T) {
+	var nilCheck *config.OpenPRsCheck
+	if nilCheck.MatchesTitle("WIP: x") {
+		t.Fatal("nil check must not match")
+	}
+	var nilSkip *config.OpenPRsCheck
+	if nilSkip.MatchesSkipTitle("PR") {
+		t.Fatal("nil check must not skip")
+	}
+
+	raw := &config.OpenPRsCheck{TitlePatterns: []string{"[invalid", "^WIP: "}}
+	if !raw.MatchesTitle("WIP: x") {
+		t.Fatal("unvalidated check must compile valid patterns on the fly")
+	}
+	if raw.MatchesTitle("feat: x") {
+		t.Fatal("unexpected match for unvalidated check")
+	}
+
+	validated := &config.OpenPRsCheck{TitlePatterns: []string{"^WIP: "}}
+	cfg := checkConfig(config.CheckRule{
+		Name:           "open-prs",
+		Type:           config.CheckTypeOpenPRs,
+		TargetBranches: []string{".*"},
+		OpenPRs:        validated,
+	})
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if !validated.MatchesTitle("WIP: x") {
+		t.Fatal("validated check must match")
+	}
+	if validated.MatchesTitle("feat: x") {
+		t.Fatal("validated check must not match unrelated title")
+	}
+
+	rawSkip := &config.OpenPRsCheck{SkipTitlePatterns: []string{"[invalid", "^\\[FIX_AUTOMERGE\\]"}}
+	if !rawSkip.MatchesSkipTitle("[FIX_AUTOMERGE] fix") {
+		t.Fatal("unvalidated check must compile valid skip patterns on the fly")
+	}
+	if rawSkip.MatchesSkipTitle("feat: x") {
+		t.Fatal("unexpected skip match for unvalidated check")
+	}
+	validatedSkip := &config.OpenPRsCheck{
+		TitlePatterns:     []string{"^WIP"},
+		SkipTitlePatterns: []string{"^\\[FIX_AUTOMERGE\\]"},
+	}
+	cfgSkip := checkConfig(config.CheckRule{
+		Name:           "open-prs",
+		Type:           config.CheckTypeOpenPRs,
+		TargetBranches: []string{".*"},
+		OpenPRs:        validatedSkip,
+	})
+	if err := cfgSkip.Validate(); err != nil {
+		t.Fatalf("validate skip: %v", err)
+	}
+	if !validatedSkip.MatchesSkipTitle("[FIX_AUTOMERGE] fix") {
+		t.Fatal("validated check must skip matching title")
+	}
+	if validatedSkip.MatchesSkipTitle("feat: x") {
+		t.Fatal("validated check must not skip unrelated title")
 	}
 }
 

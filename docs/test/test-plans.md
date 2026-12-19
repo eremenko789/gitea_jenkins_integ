@@ -50,6 +50,12 @@
 | Основной | `conventional_commits: {}` — стандартные типы, пропуск merge true, дефолтные описания | `TestLoad_ConventionalCommitsDefaults` |
 | Негативный | Нет блока `conventional_commits`, пустой элемент `allowed_types`, чужой блок настроек | `TestValidate_ConventionalCommitsMissingSpec`, `TestValidate_ConventionalCommitsEmptyAllowedType`, `TestValidate_ConventionalCommitsForeignSpecs` |
 | Граничный | `SkipMerge` и `AllowedTypeSet` без `Validate`, nil-настройки и явные значения | `TestConventionalCommitsCheck_Helpers` |
+| Основной | YAML `open_prs`: type, context по умолчанию, описания по умолчанию, компиляция и совпадение `title_patterns` | `TestLoad_OpenPRsCheck` |
+| Негативный | Нет блока `open_prs`, пустой `title_patterns`, пустой элемент, некомпилируемый regex, чужой блок настроек | `TestValidate_OpenPRsMissingSpec`, `TestValidate_OpenPRsEmptyPatterns`, `TestValidate_OpenPRsEmptyPatternElement`, `TestValidate_OpenPRsInvalidRegex`, `TestValidate_OpenPRsForeignSpecs` |
+| Граничный | `MatchesTitle`: nil-настройка, ленивая компиляция без `Validate`, скомпилированные выражения | `TestOpenPRsCheck_MatchesTitleHelpers` |
+| Основной | `skip_title_patterns` и свой `skip_description` в YAML, совпадение `MatchesSkipTitle` | `TestLoad_OpenPRsSkipPatterns` |
+| Негативный | Пустой элемент и некомпилируемый regex в `skip_title_patterns` | `TestValidate_OpenPRsSkipEmptyPatternElement`, `TestValidate_OpenPRsSkipInvalidRegex` |
+| Основной | Пример конфига содержит проверку `open_prs`, ветки и шаблон названия | `TestLoad_ExampleConfig` |
 
 ### GetRepositoryRule
 
@@ -161,6 +167,22 @@
 | Граничный | Форматирование SHA/subject: короткий/длинный SHA, нет subject/SHA, пустое сообщение | `TestEvaluateConventionalCommits_InvalidCommitFormatting` |
 | Граничный | Правило `file_blacklist` игнорирует необязательные commits | `TestEvaluate_FileRuleIgnoresOptionalCommits` |
 
+### Evaluate open_prs
+
+**Назначение:** проверить открытые PR репозитория на соответствие названий `title_patterns` и сформировать описание статуса без комментария.
+
+| Тип | Тест-кейс | Тест |
+|-----|-----------|------|
+| Основной | Нет открытых PR или ни одно название не совпало → success | `TestEvaluateOpenPRs_Success` |
+| Основной | Несколько совпадений → failure со списком `#number: title`, `Details` пуст | `TestEvaluateOpenPRs_Failure` |
+| Граничный | PR без номера форматируется только названием | `TestEvaluateOpenPRs_FormatsWithoutNumber` |
+| Граничный | Длинное описание обрезается до 255 байт без разрыва UTF-8 | `TestEvaluateOpenPRs_TruncatesDescription` |
+| Негативный | Нет настроек, неверный тип правила, отсутствие данных открытых PR в `Evaluate` | `TestEvaluateOpenPRs_MissingSettings`, `TestEvaluateOpenPRs_WrongRuleType`, `TestEvaluate_OpenPRsRequiresData` |
+| Граничный | Правило без `Validate` компилирует выражения на лету | `TestEvaluateOpenPRs_UnvalidatedRuleCompilesPatterns` |
+| Основной | Название текущего PR под `skip_title_patterns` → success с дефолтным описанием, где указано, что ПР пропущен | `TestEvaluateOpenPRs_SkippedByTitle` |
+| Основной | Свой `skip_description` при пропуске и его обрезка до 255 байт | `TestEvaluateOpenPRs_CustomSkipDescription`, `TestEvaluateOpenPRs_SkipDescriptionTruncated` |
+| Граничный | `OpenPRsSkipped`: совпадение, несовпадение, правило другого типа, отсутствие настроек | `TestOpenPRsSkipped` |
+
 ---
 
 ## internal/conventional
@@ -248,6 +270,19 @@
 | Негативный | Ошибка публикации комментария в PR не мешает статусу и не паникует | `TestProcessor_ConventionalCommitsFailureCommentErrorDoesNotPanic` |
 | Граничный | Ошибка файлов не блокирует conventional; ошибка коммитов не блокирует file_blacklist | `TestProcessor_MixedChecksFileListErrorDoesNotBlockConventional`, `TestProcessor_MixedChecksCommitListErrorDoesNotBlockFile` |
 | Граничный | Ветка не совпала / пустой head SHA / `closed` — коммиты не запрашиваются, статусов нет | `TestProcessor_ConventionalCommitsSkipsUnmatchedBranch`, `TestProcessor_ConventionalCommitsMissingSHA`, `TestProcessor_ConventionalCommitsIgnoresClosed` |
+| Основной | `open_prs`: нет совпадений → success; запросы файлов и коммитов не выполняются, комментариев нет | `TestProcessor_OpenPRsSuccess` |
+| Основной | Совпадение названия открытого PR → failure с `#number: title`, комментарий не публикуется | `TestProcessor_OpenPRsFailure` |
+| Основной | При `opened` с найденной джобой Jenkins публикуется только Jenkins-комментарий, не комментарий проверки | `TestProcessor_OpenPRsFailureOnlyStatusWithJenkinsComment` |
+| Негативный | Ошибка списка открытых PR → status error без комментария | `TestProcessor_OpenPRsListError` |
+| Граничный | Ветка не совпала / пустой head SHA / `closed` — открытые PR не запрашиваются, статусов нет | `TestProcessor_OpenPRsSkipsUnmatchedBranch`, `TestProcessor_OpenPRsMissingSHA`, `TestProcessor_OpenPRsIgnoresClosed` |
+| Негативный | Ошибка публикации статуса — попытка зафиксирована, без паники | `TestProcessor_OpenPRsStatusPostError` |
+| Основной | Два правила `open_prs` на ветку запрашивают открытые PR один раз и публикуют два статуса | `TestProcessor_OpenPRsTwoRulesFetchOnce` |
+| Основной | Смешанные правила `file_blacklist` + `conventional_commits` + `open_prs` публикуют три статуса, каждый API вызывается один раз | `TestProcessor_MixedChecksIncludingOpenPRs` |
+| Граничный | Ошибка списка открытых PR не блокирует остальные проверки | `TestProcessor_MixedChecksOpenPRsListErrorDoesNotBlockOthers` |
+| Основной | `open_prs`: текущий PR под `skip_title_patterns` получает success с описанием пропуска, открытые PR не запрашиваются, комментариев нет | `TestProcessor_OpenPRsSkippedByTitle` |
+| Граничный | Пропущенный PR получает success со своим `skip_description` даже при ошибке API открытых PR | `TestProcessor_OpenPRsSkippedCustomDescriptionEvenOnAPIError` |
+| Граничный | Skip-шаблон не действует на другое название — публикуется failure | `TestProcessor_OpenPRsSkipDoesNotApplyToOtherTitle` |
+| Основной | Смешанные правила `open_prs`: пропущенное и проверяемое; и пропущенное при ошибке API | `TestProcessor_MixedOpenPRsRulesSkippedAndChecked`, `TestProcessor_MixedOpenPRsSkippedRuleIgnoresAPIError` |
 
 ### executeTemplate
 
@@ -385,6 +420,18 @@
 | Негативный | Битые/частичные заголовки и несовпадение X-Page | `TestListPullRequestCommits_MalformedHeaders` |
 | Негативный | Больше 200 страниц / 404 / невалидный JSON / неверный repo / сеть / ошибка чтения тела / ошибка создания запроса | `TestListPullRequestCommits_TooManyPages`, `TestListPullRequestCommits_ServerError`, `TestListPullRequestCommits_InvalidJSON`, `TestListPullRequestCommits_InvalidRepoName`, `TestListPullRequestCommits_DoFails`, `TestListPullRequestCommits_ReadBodyFails`, `TestListPullRequestCommits_RequestCreationFails` |
 
+### ListOpenPullRequests
+
+**Назначение:** GET `/repos/{owner}/{repo}/pulls?state=open` постранично (заголовки `X-HasMore`/`X-Page`/`X-PageCount` или fallback по размеру страницы), декодирует `number`, `title`, `state`.
+
+| Тип | Тест-кейс | Тест |
+|-----|-----------|------|
+| Основной | Две страницы по заголовкам, путь/метод/токен/`state=open`/limit, разбор полей | `TestListOpenPullRequests_PaginationWithHeaders` |
+| Граничный | Без заголовков: полная страница → следующая, короткая/пустая → остановка | `TestListOpenPullRequests_FallbackPaginationWithoutHeaders`, `TestListOpenPullRequests_FullPageThenEmptyWithoutHeaders`, `TestListOpenPullRequests_ShortPageWithoutHeadersStops` |
+| Граничный | Заголовки: полная страница без следующей, короткая со следующей, пустой список | `TestListOpenPullRequests_FullPageWithoutMoreHeader`, `TestListOpenPullRequests_ShortPageWithMoreHeaderRequestsNextPage`, `TestListOpenPullRequests_Empty` |
+| Негативный | Битые/частичные заголовки и несовпадение X-Page | `TestListOpenPullRequests_MalformedHeaders` |
+| Негативный | Больше 200 страниц / 404 / невалидный JSON / неверный repo / сеть / ошибка чтения тела / ошибка создания запроса | `TestListOpenPullRequests_TooManyPages`, `TestListOpenPullRequests_ServerError`, `TestListOpenPullRequests_InvalidJSON`, `TestListOpenPullRequests_InvalidRepoName`, `TestListOpenPullRequests_DoFails`, `TestListOpenPullRequests_ReadBodyFails`, `TestListOpenPullRequests_RequestCreationFails` |
+
 ### CreateCommitStatus
 
 **Назначение:** POST `/repos/{owner}/{repo}/statuses/{sha}`.
@@ -434,12 +481,12 @@
 | Пакет | Файл тестов |
 |-------|-------------|
 | internal/config | config_test.go |
-| internal/checks | checks_test.go, conventional_test.go, glob_test.go |
+| internal/checks | checks_test.go, conventional_test.go, open_prs_test.go, glob_test.go |
 | internal/conventional | validate_test.go |
 | internal/server | server_test.go |
-| internal/processor | processor_test.go, checks_test.go, conventional_checks_test.go |
+| internal/processor | processor_test.go, checks_test.go, conventional_checks_test.go, open_prs_checks_test.go |
 | internal/jenkins | client_test.go |
-| internal/gitea | client_test.go, commits_test.go |
+| internal/gitea | client_test.go, commits_test.go, open_prs_test.go |
 | pkg/webhook | types_test.go |
 
 При добавлении новой функции: дополнить этот тест-план и добавить соответствующие тесты в указанные файлы.
