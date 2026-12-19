@@ -16,6 +16,7 @@ import (
 	"github.com/example/gitea-jenkins-webhook/internal/config"
 	"github.com/example/gitea-jenkins-webhook/internal/gitea"
 	"github.com/example/gitea-jenkins-webhook/internal/jenkins"
+	"github.com/example/gitea-jenkins-webhook/internal/jobpattern"
 	"github.com/example/gitea-jenkins-webhook/pkg/webhook"
 )
 
@@ -201,7 +202,7 @@ func (p *Processor) processEvent(ctx context.Context, evt webhook.PullRequestEve
 
 	p.log.Debug("processing job pattern",
 		"pattern_template", rule.JobPattern)
-	pattern, err = executeTemplate("pattern", rule.JobPattern, data)
+	pattern, err = jobpattern.Render(rule.JobPattern, data)
 	if err != nil {
 		p.log.Error("failed to execute pattern template",
 			"err", err,

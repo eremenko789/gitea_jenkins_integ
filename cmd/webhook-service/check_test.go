@@ -287,6 +287,122 @@ repositories:
 	}
 }
 
+func TestRunCheck_JobPatternRendering(t *testing.T) {
+	jenkinsServer := newJenkinsMockServer(t)
+	giteaServer := newGiteaMockServer(t)
+
+	tests := []struct {
+		name        string
+		pattern     string
+		wantCode    int
+		wantContain []string
+	}{
+		{
+			name:     "compact number placeholder",
+			pattern:  `^build-{{.Number}}$`,
+			wantCode: 0,
+			wantContain: []string{
+				"  ✓ Job pattern matches at least one job",
+			},
+		},
+		{
+			name:     "spaced title placeholder",
+			pattern:  `^build-{{ .Title }}$`,
+			wantCode: 0,
+			wantContain: []string{
+				"  ✓ Job pattern matches at least one job",
+			},
+		},
+		{
+			name:     "invalid regex after stub substitution",
+			pattern:  `^build-{{ .Number }}-[`,
+			wantCode: 1,
+			wantContain: []string{
+				"  ✗ Invalid job pattern",
+			},
+		},
+		{
+			name:     "no matching jobs",
+			pattern:  `^nomatch-{{ .Number }}$`,
+			wantCode: 1,
+			wantContain: []string{
+				`  ✗ No jobs match pattern "^nomatch-{{ .Number }}$"`,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			content := fmt.Sprintf(`server:
+  listen_addr: ":0"
+  webhook_secret: "s3cr3t"
+  worker_pool_size: 1
+  queue_size: 10
+jenkins:
+  base_url: "%s"
+gitea:
+  base_url: "%s"
+  token: "test-token"
+repositories:
+  - name: "org/repo"
+    job_root: "folder"
+    job_pattern: %q
+`, jenkinsServer.URL, giteaServer.URL, tt.pattern)
+
+			configPath := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
+				t.Fatalf("failed to write config: %v", err)
+			}
+
+			var stdout, stderr bytes.Buffer
+			code := runCheck(configPath, newDiscardLogger(), &stdout, &stderr)
+			if code != tt.wantCode {
+				t.Fatalf("expected exit code %d, got %d; stdout: %s; stderr: %s", tt.wantCode, code, stdout.String(), stderr.String())
+			}
+			for _, want := range tt.wantContain {
+				if !strings.Contains(stdout.String(), want) {
+					t.Fatalf("expected output to contain %q:\n%s", want, stdout.String())
+				}
+			}
+		})
+	}
+}
+
+func TestRunCheck_JobPatternExecutionError(t *testing.T) {
+	jenkinsServer := newJenkinsMockServer(t)
+	giteaServer := newGiteaMockServer(t)
+
+	content := fmt.Sprintf(`server:
+  listen_addr: ":0"
+  webhook_secret: "s3cr3t"
+  worker_pool_size: 1
+  queue_size: 10
+jenkins:
+  base_url: "%s"
+gitea:
+  base_url: "%s"
+  token: "test-token"
+repositories:
+  - name: "org/repo"
+    job_root: "folder"
+    job_pattern: "^{{ .Number.Missing }}$"
+`, jenkinsServer.URL, giteaServer.URL)
+
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runCheck(configPath, newDiscardLogger(), &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("expected exit code 1, got %d; stdout: %s; stderr: %s", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "  ✗ Invalid job pattern") {
+		t.Fatalf("expected invalid job pattern error in output:\n%s", stdout.String())
+	}
+}
+
 func newJenkinsMockServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

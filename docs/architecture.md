@@ -64,6 +64,7 @@ sequenceDiagram
 | `internal/config` | Загрузка YAML, структуры конфига, `Validate()`, `GetRepositoryRule()`, `NewHTTPClient()`. |
 | `internal/server` | HTTP-сервер: `GET /health`, `POST /webhook`; проверка подписи HMAC-SHA256; запуск/остановка процессора. |
 | `internal/processor` | Очередь, пул воркеров, `Enqueue`, проверки PR, обработка Jenkins-правила и комментария. |
+| `internal/jobpattern` | Общий разбор и исполнение `job_pattern` как Go template: проверка синтаксиса (`Validate`), рендер данными события (`Render`) и проверочный рендер с заглушками (`RenderCheck`). |
 | `internal/checks` | Выбор правил по целевой ветке, glob-сопоставление путей, оценка `file_blacklist`, `conventional_commits` и `open_prs`. |
 | `internal/conventional` | Проверка заголовков коммитов на Conventional Commits 1.0.0 (`ValidateSubject`, `TypeSet`), пропуск Merge/Revert. |
 | `internal/jenkins` | Клиент: `WaitForJob`, `GetJobs`, `CheckAccessibility`, `CheckJobRootExists`; API `tree=jobs[name,url,fullName]`. |
@@ -85,6 +86,7 @@ flowchart LR
         processor[processor]
         checks[checks]
         conventional[conventional]
+        jobpattern[jobpattern]
         jenkins[jenkins]
         gitea[gitea]
     end
@@ -112,6 +114,9 @@ flowchart LR
     checks --> config
     checks --> conventional
     config --> conventional
+    config --> jobpattern
+    processor --> jobpattern
+    check --> jobpattern
 ```
 
 Команда `run`: загрузка конфига → создание HTTP-клиентов (Jenkins, Gitea) → создание процессора и сервера → обработка SIGINT/SIGTERM → `srv.Run(ctx)`. Команда `check`: загрузка конфига → проверки (файл, валидация, сервер, Jenkins, Gitea, репозитории и джобы).
@@ -133,6 +138,8 @@ flowchart LR
 **internal/checks:** [checks.go](../internal/checks/checks.go) — `Applicable`, `Evaluate`, `EvaluateCommits`, `EvaluateOpenPRs`; [glob.go](../internal/checks/glob.go) — `MatchFile`; тесты в том же каталоге ([checks_test.go](../internal/checks/checks_test.go), [conventional_test.go](../internal/checks/conventional_test.go), [open_prs_test.go](../internal/checks/open_prs_test.go), [glob_test.go](../internal/checks/glob_test.go)).
 
 **internal/conventional:** [validate.go](../internal/conventional/validate.go) — `ValidateSubject`, `FirstLine`, `TypeSet`, `DefaultAllowedTypes`; [validate_test.go](../internal/conventional/validate_test.go) — тесты.
+
+**internal/jobpattern:** [jobpattern.go](../internal/jobpattern/jobpattern.go) — `Validate`, `Render`, `RenderCheck` для Go template `job_pattern`; [jobpattern_test.go](../internal/jobpattern/jobpattern_test.go) — тесты.
 
 **internal/jenkins:** [client.go](../internal/jenkins/client.go) — клиент Jenkins API; [client_test.go](../internal/jenkins/client_test.go) — тесты; [integration_test.go](../internal/jenkins/integration_test.go) — интеграционные тесты (build tag `integration`).
 
