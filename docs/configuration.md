@@ -46,7 +46,7 @@
 
 | Ключ | Тип | Обязательный | Описание |
 |------|-----|--------------|----------|
-| `name` | string | да | Полное имя репозитория в формате `owner/repo`. |
+| `name` | string | да | Полное имя репозитория в формате `owner/repo`. Должно быть уникальным среди всех элементов `repositories`; при повторе валидация завершается ошибкой `duplicate repository name "<name>"`. |
 | `job_root` | string | нет | Корневая «папка» джоб в Jenkins (путь вида `folder/subfolder`; пустая строка — корень). |
 | `job_pattern` | string | да | Регулярное выражение для имени джобы; поддерживает Go-шаблон (например `{{ .Number }}`). |
 | `poll_interval` | time.Duration | нет | Интервал опроса для этого репозитория (иначе из `jenkins.poll_interval`). |
@@ -127,7 +127,7 @@
 - **server**: `listen_addr` = `:8080`, `worker_pool_size` = 4, `queue_size` = 100, если не заданы или ≤ 0. Пустой `webhook_secret` допустим: `run` отключает проверку подписи вебхука, а `check` выводит предупреждение и продолжает проверки.
 - **jenkins**: `poll_interval` = 15s, `timeout` = 5m при не заданных или ≤ 0. `base_url` обязателен.
 - **gitea**: `base_url` и `token` обязательны.
-- **repositories**: для каждого правила обязательны `name` и `job_pattern`. Если не заданы `poll_interval`/`timeout`, берутся из секции `jenkins`. Если не заданы шаблоны комментариев, подставляются строки по умолчанию (см. [internal/config/config.go](../internal/config/config.go), метод `Validate()`). Поле `checks` может отсутствовать.
+- **repositories**: для каждого правила обязательны уникальное в пределах списка `repositories` `name` и `job_pattern`. Если два или более элементов имеют одинаковое `name`, валидация завершается ошибкой `duplicate repository name "<name>"`. Если не заданы `poll_interval`/`timeout`, берутся из секции `jenkins`. Если не заданы шаблоны комментариев, подставляются строки по умолчанию (см. [internal/config/config.go](../internal/config/config.go), метод `Validate()`). Поле `checks` может отсутствовать.
 - **repositories[].checks**: у каждого правила обязательны уникальные в пределах репозитория `name` и `context`, непустой `target_branches` из компилируемых регулярных выражений и настройки, соответствующие `type`. Одинаковые `name` и `context` в разных репозиториях допустимы. Чужой вложенный объект (например `file_blacklist` у другого типа) отклоняется. Для `file_blacklist` обязателен непустой `patterns`; для `conventional_commits` обязателен объект настроек, `allowed_types` по умолчанию содержит стандартные типы, `skip_merge_commits` по умолчанию `true`; для `open_prs` обязателен объект настроек с непустым `title_patterns` из непустых компилируемых регулярных выражений, а `skip_title_patterns` при наличии содержит только непустые компилируемые выражения, `skip_description` по умолчанию — «ПР пропущен: название соответствует skip_title_patterns».
 
 Валидация выполняется в `Config.Validate()` после разбора YAML; при ошибке `Load` возвращает ошибку.

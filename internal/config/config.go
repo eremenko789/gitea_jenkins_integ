@@ -195,10 +195,15 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("gitea.token must be provided")
 	}
 
+	seenRepoNames := make(map[string]struct{}, len(c.Repositories))
 	for idx := range c.Repositories {
 		if c.Repositories[idx].Name == "" {
 			return fmt.Errorf("repository rule at index %d missing name", idx)
 		}
+		if _, ok := seenRepoNames[c.Repositories[idx].Name]; ok {
+			return fmt.Errorf("duplicate repository name %q", c.Repositories[idx].Name)
+		}
+		seenRepoNames[c.Repositories[idx].Name] = struct{}{}
 		if c.Repositories[idx].JobPattern == "" {
 			return fmt.Errorf("repository %s must define a job pattern", c.Repositories[idx].Name)
 		}
