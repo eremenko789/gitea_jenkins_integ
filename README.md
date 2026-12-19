@@ -8,7 +8,7 @@
 - Асинхронная обработка событий с пулом воркеров и очередью.
 - Периодическое опрашивание Jenkins до истечения таймаута.
 - Автоматический комментарий в Gitea: ссылка на найденную джобу или уведомление об отсутствии.
-- Проверки pull request в `repositories[].checks` с публикацией статуса коммита. Тип `file_blacklist` запрещает изменение заданных файлов и привязывается к репозиторию и к целевой ветке регулярным выражением. Поле `checks` может отсутствовать.
+- Проверки pull request в `repositories[].checks` с публикацией статуса коммита. Тип `file_blacklist` запрещает изменение заданных файлов, а `conventional_commits` проверяет все коммиты PR на соответствие Conventional Commits 1.0.0. Правила привязываются к репозиторию и к целевой ветке регулярным выражением. Поле `checks` может отсутствовать.
 - Makefile с командами сборки, тестирования, линтинга, расчёта покрытия и упаковки в Docker.
 - Готовые Dockerfile и docker-compose.yml.
 - Github Actions workflow для ветки `main`, Pull Request и тегов формата `v*.*.*`.
@@ -34,7 +34,7 @@
 - `jenkins`: адрес Jenkins, credentials (basic auth), интервалы опроса и таймаут ожидания, а также `job_tree` (какие поля забирать из API).
 - `gitea`: базовый URL API и токен (используется в заголовке `Authorization`).
 - `repositories`: список репозиториев `org/name`. Для каждого можно указать массив `job_patterns`, а также свои интервалы и шаблоны сообщений.
-- `repositories[].checks`: необязательные правила проверок этого репозитория. Общие поля (`type`, `target_branches` и контекст статуса) одинаковы для всех типов; настройки типа лежат во вложенном объекте. Сейчас доступен `file_blacklist`.
+- `repositories[].checks`: необязательные правила проверок этого репозитория. Общие поля (`type`, `target_branches` и контекст статуса) одинаковы для всех типов; настройки типа лежат во вложенном объекте. Доступны типы `file_blacklist` (чёрный список файлов) и `conventional_commits` (формат сообщений коммитов, настройки `allowed_types` и `skip_merge_commits`).
 
 Регулярные выражения и шаблоны комментариев поддерживают Go templates. Доступные поля:
 `{{ .Number }}`, `{{ .Title }}`, `{{ .Repo }}`, `{{ .Sender }}`, `{{ .Timeout }}`, `{{ .JobName }}`, `{{ .JobURL }}`.
@@ -59,9 +59,11 @@ Workflow `.github/workflows/ci.yml` запускается на:
 ## Архитектура
 - `cmd/webhook-service`: точка входа, загрузка конфигурации и запуск HTTP-сервера.
 - `internal/server`: HTTP-обработчики (`/webhook`, `/healthz`), проверка подписи, декодирование событий.
-- `internal/processor`: очередь, worker pool, обработка PR-событий, генерация комментариев.
+- `internal/processor`: очередь, worker pool, обработка PR-событий, проверки, генерация комментариев.
+- `internal/checks`: выбор правил по целевой ветке, проверки `file_blacklist` и `conventional_commits`.
+- `internal/conventional`: валидация заголовков коммитов по Conventional Commits 1.0.0.
 - `internal/jenkins`: клиент Jenkins REST API, ожидание появления джоб по regex.
-- `internal/gitea`: клиент для публикации комментариев в PR.
+- `internal/gitea`: клиент Gitea API (файлы и коммиты PR, статусы коммитов, комментарии).
 - `pkg/webhook`: модели входящих webhook-событий.
 - `config.example.yaml`: пример конфигурации.
 - `Dockerfile`, `docker-compose.yml`: контейнеризация.

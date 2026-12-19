@@ -51,5 +51,19 @@ repositories:
             - "**/.env"
             - "deploy/production.yaml"
 
+      - name: conventional-commits
+        type: conventional_commits
+        context: "checks/conventional-commits"
+        target_branches:
+          - ".*"
+        success_description: "Все коммиты соответствуют Conventional Commits"
+        failure_description: "Есть коммиты, не соответствующие Conventional Commits"
+        conventional_commits:
+          # Пустой список означает стандартные типы:
+          # feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert.
+          allowed_types: []
+          # Пропускать сгенерированные Git коммиты Merge/Revert (по умолчанию true).
+          skip_merge_commits: true
+
   - name: "org/repo-two"
     job_pattern: "^deploy-repo-two-{{ .Number }}$"

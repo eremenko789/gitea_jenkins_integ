@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/example/gitea-jenkins-webhook/internal/config"
+	"github.com/example/gitea-jenkins-webhook/internal/conventional"
 )
 
 const (
@@ -32,6 +33,12 @@ type Outcome struct {
 	Description string
 }
 
+// Commit — коммит pull request, проверяемый правилами conventional_commits.
+type Commit struct {
+	SHA     string
+	Message string
+}
+
 // Applicable возвращает правила, чьи target_branches совпадают с целевой веткой.
 func Applicable(rules []config.CheckRule, baseBranch string) []config.CheckRule {
 	matched := make([]config.CheckRule, 0, len(rules))
@@ -45,13 +52,24 @@ func Applicable(rules []config.CheckRule, baseBranch string) []config.CheckRule 
 
 // Evaluate выполняет проверку указанного типа.
 // Для file_blacklist успех означает, что ни один изменённый путь не входит в чёрный список.
-func Evaluate(rule config.CheckRule, files []FileChange) (Outcome, error) {
+// Для conventional_commits срез коммитов PR обязателен и передаётся аргументом commits.
+func Evaluate(rule config.CheckRule, files []FileChange, commits ...[]Commit) (Outcome, error) {
 	switch rule.Type {
 	case config.CheckTypeFileBlacklist:
 		return evaluateFileBlacklist(rule, files)
+	case config.CheckTypeConventionalCommits:
+		if len(commits) == 0 {
+			return Outcome{}, fmt.Errorf("check %q: commits are required for conventional_commits", rule.Name)
+		}
+		return evaluateConventionalCommits(rule, commits[0])
 	default:
 		return Outcome{}, fmt.Errorf("unsupported check type %q", rule.Type)
 	}
+}
+
+// EvaluateCommits выполняет проверку коммитов pull request для правила conventional_commits.
+func EvaluateCommits(rule config.CheckRule, commits []Commit) (Outcome, error) {
+	return Evaluate(rule, nil, commits)
 }
 
 func evaluateFileBlacklist(rule config.CheckRule, files []FileChange) (Outcome, error) {
@@ -72,6 +90,59 @@ func evaluateFileBlacklist(rule config.CheckRule, files []FileChange) (Outcome, 
 		State:       StateFailure,
 		Description: truncateDescription(description),
 	}, nil
+}
+
+func evaluateConventionalCommits(rule config.CheckRule, commits []Commit) (Outcome, error) {
+	if rule.ConventionalCommits == nil {
+		return Outcome{}, fmt.Errorf("check %q: conventional_commits settings are missing", rule.Name)
+	}
+
+	allowed := rule.ConventionalCommits.AllowedTypeSet()
+	skipMerge := rule.ConventionalCommits.SkipMerge()
+	var invalid []string
+	for _, commit := range commits {
+		res := conventional.ValidateSubject(commit.Message, allowed, skipMerge)
+		if res.Skipped || res.OK {
+			continue
+		}
+		invalid = append(invalid, formatInvalidCommit(commit))
+	}
+
+	if len(invalid) == 0 {
+		return Outcome{
+			State:       StateSuccess,
+			Description: truncateDescription(rule.SuccessDescription),
+		}, nil
+	}
+
+	description := rule.FailureDescription + ": " + strings.Join(invalid, "; ")
+	return Outcome{
+		State:       StateFailure,
+		Description: truncateDescription(description),
+	}, nil
+}
+
+func formatInvalidCommit(commit Commit) string {
+	sha := shortCommitSHA(commit.SHA)
+	subject := strings.TrimSpace(conventional.FirstLine(commit.Message))
+	switch {
+	case sha != "" && subject != "":
+		return sha + ": " + subject
+	case sha != "":
+		return sha
+	case subject != "":
+		return subject
+	default:
+		return "(empty commit message)"
+	}
+}
+
+func shortCommitSHA(full string) string {
+	full = strings.TrimSpace(full)
+	if len(full) <= 7 {
+		return full
+	}
+	return full[:7]
 }
 
 func blacklistedPaths(patterns []string, files []FileChange) []string {

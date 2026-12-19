@@ -143,6 +143,10 @@ func (nopGitea) ListPullRequestFiles(context.Context, string, int64) ([]gitea.Pu
 	return nil, nil
 }
 
+func (nopGitea) ListPullRequestCommits(context.Context, string, int64) ([]gitea.PullRequestCommit, error) {
+	return nil, nil
+}
+
 func (nopGitea) CreateCommitStatus(context.Context, string, string, gitea.CommitStatus) error {
 	return nil
 }

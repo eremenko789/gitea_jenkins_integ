@@ -28,6 +28,7 @@ type JenkinsClient interface {
 type GiteaClient interface {
 	PostComment(ctx context.Context, repoFullName string, issueIndex int64, body string) error
 	ListPullRequestFiles(ctx context.Context, repoFullName string, index int64) ([]gitea.PullRequestFile, error)
+	ListPullRequestCommits(ctx context.Context, repoFullName string, index int64) ([]gitea.PullRequestCommit, error)
 	CreateCommitStatus(ctx context.Context, repoFullName, sha string, status gitea.CommitStatus) error
 }
 
@@ -304,39 +305,90 @@ func (p *Processor) runChecks(ctx context.Context, evt webhook.PullRequestEvent,
 		return
 	}
 
-	files, err := p.gc.ListPullRequestFiles(ctx, evt.Repository.FullName, pullRequestNumber(evt))
-	if err != nil {
-		p.log.Error("failed to list pull request files",
-			"err", err,
-			"repo", evt.Repository.FullName,
-			"pr", evt.PullRequest.Number)
-		for _, rule := range applicable {
-			p.publishCheckStatus(ctx, evt, sha, rule, checks.Outcome{
-				State:       checks.StateError,
-				Description: "Не удалось получить список файлов pull request",
-			})
+	needFiles := false
+	needCommits := false
+	for _, rule := range applicable {
+		switch rule.Type {
+		case config.CheckTypeFileBlacklist:
+			needFiles = true
+		case config.CheckTypeConventionalCommits:
+			needCommits = true
 		}
-		return
 	}
 
-	changes := make([]checks.FileChange, len(files))
-	for i, file := range files {
-		changes[i] = checks.FileChange{
-			Filename:         file.Filename,
-			PreviousFilename: file.PreviousFilename,
+	var (
+		changes    []checks.FileChange
+		filesErr   error
+		commits    []checks.Commit
+		commitsErr error
+		prNumber   = pullRequestNumber(evt)
+	)
+
+	if needFiles {
+		files, err := p.gc.ListPullRequestFiles(ctx, evt.Repository.FullName, prNumber)
+		if err != nil {
+			filesErr = err
+			p.log.Error("failed to list pull request files",
+				"err", err,
+				"repo", evt.Repository.FullName,
+				"pr", evt.PullRequest.Number)
+		} else {
+			changes = make([]checks.FileChange, len(files))
+			for i, file := range files {
+				changes[i] = checks.FileChange{
+					Filename:         file.Filename,
+					PreviousFilename: file.PreviousFilename,
+				}
+			}
+		}
+	}
+
+	if needCommits {
+		pullCommits, err := p.gc.ListPullRequestCommits(ctx, evt.Repository.FullName, prNumber)
+		if err != nil {
+			commitsErr = err
+			p.log.Error("failed to list pull request commits",
+				"err", err,
+				"repo", evt.Repository.FullName,
+				"pr", evt.PullRequest.Number)
+		} else {
+			commits = make([]checks.Commit, len(pullCommits))
+			for i, commit := range pullCommits {
+				commits[i] = checks.Commit{
+					SHA:     commit.SHA,
+					Message: commit.Commit.Message,
+				}
+			}
 		}
 	}
 
 	for _, rule := range applicable {
-		outcome, evalErr := checks.Evaluate(rule, changes)
-		if evalErr != nil {
-			p.log.Error("check evaluation failed",
-				"err", evalErr,
-				"check", rule.Name,
-				"type", rule.Type)
+		var (
+			outcome checks.Outcome
+			evalErr error
+		)
+		switch {
+		case rule.Type == config.CheckTypeFileBlacklist && filesErr != nil:
 			outcome = checks.Outcome{
 				State:       checks.StateError,
-				Description: "Не удалось выполнить проверку",
+				Description: "Не удалось получить список файлов pull request",
+			}
+		case rule.Type == config.CheckTypeConventionalCommits && commitsErr != nil:
+			outcome = checks.Outcome{
+				State:       checks.StateError,
+				Description: "Не удалось получить список коммитов pull request",
+			}
+		default:
+			outcome, evalErr = checks.Evaluate(rule, changes, commits)
+			if evalErr != nil {
+				p.log.Error("check evaluation failed",
+					"err", evalErr,
+					"check", rule.Name,
+					"type", rule.Type)
+				outcome = checks.Outcome{
+					State:       checks.StateError,
+					Description: "Не удалось выполнить проверку",
+				}
 			}
 		}
 		p.publishCheckStatus(ctx, evt, sha, rule, outcome)

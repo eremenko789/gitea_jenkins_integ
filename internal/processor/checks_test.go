@@ -22,14 +22,17 @@ type recordedStatus struct {
 }
 
 type recordingGitea struct {
-	mu        sync.Mutex
-	files     []gitea.PullRequestFile
-	listErr   error
-	statusErr error
-	comments  []string
-	statuses  []recordedStatus
-	listCalls int
-	wg        sync.WaitGroup
+	mu          sync.Mutex
+	files       []gitea.PullRequestFile
+	commits     []gitea.PullRequestCommit
+	listErr     error
+	commitsErr  error
+	statusErr   error
+	comments    []string
+	statuses    []recordedStatus
+	listCalls   int
+	commitCalls int
+	wg          sync.WaitGroup
 }
 
 func (r *recordingGitea) PostComment(_ context.Context, _ string, _ int64, body string) error {
@@ -47,6 +50,15 @@ func (r *recordingGitea) ListPullRequestFiles(_ context.Context, _ string, _ int
 	err := r.listErr
 	r.mu.Unlock()
 	return files, err
+}
+
+func (r *recordingGitea) ListPullRequestCommits(_ context.Context, _ string, _ int64) ([]gitea.PullRequestCommit, error) {
+	r.mu.Lock()
+	r.commitCalls++
+	commits := append([]gitea.PullRequestCommit(nil), r.commits...)
+	err := r.commitsErr
+	r.mu.Unlock()
+	return commits, err
 }
 
 func (r *recordingGitea) CreateCommitStatus(_ context.Context, repoFullName, sha string, status gitea.CommitStatus) error {
@@ -143,6 +155,9 @@ func TestProcessor_FileBlacklistSuccess(t *testing.T) {
 	got := gc.statuses[0]
 	if got.sha != "headsha" || got.status.State != "success" || got.status.Context != "checks/forbidden" || got.status.Description != "ok" {
 		t.Fatalf("status = %+v", got)
+	}
+	if gc.commitCalls != 0 {
+		t.Fatalf("file_blacklist must not request commits, commitCalls = %d", gc.commitCalls)
 	}
 }
 
